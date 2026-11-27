@@ -335,6 +335,9 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .tk-moveout { font-size: 12px; }
 .tk-moveout .row { display: grid; grid-template-columns: minmax(160px, 260px) 74px 1fr 18px; gap: 10px; align-items: center; padding: 4px 6px; border-top: 1px solid var(--border); cursor: pointer; border-radius: 4px; transition: opacity .12s; }
 .tk-memlist.promote .row { grid-template-columns: minmax(160px, 240px) 54px minmax(120px, 220px) 1fr minmax(200px, max-content) 18px; }
+#hover-tip { position: fixed; z-index: 1000; max-width: min(520px, calc(100vw - 16px)); padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--text); font-size: 12px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .18); display: none; pointer-events: none; }
 .tk-memlist.rules .row { grid-template-columns: minmax(200px, 1fr) 96px minmax(90px, 150px) minmax(160px, 1fr); }
 .tk-moveout .row.locked { cursor: default; }
 .tk-promote-state { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
@@ -2205,6 +2208,54 @@ function renderToolkit() {
     tkRules(d),
     tkMemory(d));
 }
+
+// Hover help for every element with a title: shows after HOVER_TIP_DELAY_MS instead of the
+// browser's slower native tooltip. The title moves to data-tip on first hover, so the native
+// one does not show too; a title set again by a later render moves the same way.
+const HOVER_TIP_DELAY_MS = 150;
+const hoverTip = el("div", { id: "hover-tip", role: "tooltip" });
+document.body.append(hoverTip);
+let hoverTarget = null;
+let hoverTimer = null;
+
+function hideHoverTip() {
+  clearTimeout(hoverTimer);
+  hoverTarget = null;
+  hoverTip.style.display = "none";
+}
+
+function placeHoverTip(target) {
+  hoverTip.style.display = "block";
+  const r = target.getBoundingClientRect();
+  const w = hoverTip.offsetWidth, h = hoverTip.offsetHeight;
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+  const below = r.bottom + 6;
+  hoverTip.style.left = `${left}px`;
+  hoverTip.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : below}px`;
+}
+
+document.addEventListener("mouseover", (ev) => {
+  const target = ev.target.closest && ev.target.closest("[title], [data-tip]");
+  if (target === hoverTarget) return;
+  hideHoverTip();
+  if (!target) return;
+  if (target.hasAttribute("title")) {
+    target.dataset.tip = target.getAttribute("title");
+    target.removeAttribute("title");
+  }
+  if (!target.dataset.tip) return;
+  hoverTarget = target;
+  hoverTimer = setTimeout(() => {
+    if (hoverTarget !== target || !target.isConnected) return;
+    hoverTip.textContent = target.dataset.tip;
+    placeHoverTip(target);
+  }, HOVER_TIP_DELAY_MS);
+});
+// The tip takes no pointer events, so it never covers a button. Leaving the page, scrolling,
+// or a click hides it.
+document.addEventListener("mouseout", (ev) => { if (!ev.relatedTarget) hideHoverTip(); });
+window.addEventListener("scroll", hideHoverTip, true);
+document.addEventListener("mousedown", hideHoverTip);
 
 window.addEventListener("focus", () => { if (currentTab === "toolkit") loadToolkit(); });
 window.addEventListener("focus", () => { if (currentTab === "retro") loadRetro(); });
