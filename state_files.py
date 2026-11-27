@@ -1,0 +1,40 @@
+"""Read and write the JSON state files under data/ and the retro folders.
+
+A write goes to a temporary file with a unique name in the same folder, then
+`os.replace` swaps it in, so a reader, a crash, or a second writer (another
+thread or a CLI process) never sees half a file. A read of a missing or
+unparsable file returns the caller's default. A written file gets the mode a
+plain open() would give it (0666 minus the umask), not mkstemp's 0600.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+# os.umask can only be read by setting it; this runs once, at import.
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+FILE_MODE = 0o666 & ~_UMASK
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data, **dump_options) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh, **dump_options)
+        os.chmod(tmp, FILE_MODE)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise

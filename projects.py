@@ -24,17 +24,21 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
 import settings
+import state_files
 import triage
 
 PROJECTS_ROOT = Path(os.environ.get("PROJECTS_ROOT", settings.NOTES_ROOT / "projects")).expanduser()
 WORKSPACE = settings.WORKSPACE
 PR_CACHE_PATH = triage.DATA_DIR / "project_prs.json"
+# Held across the read, the GitHub fetch, and the write of PR_CACHE_PATH.
+_PR_CACHE_LOCK = threading.Lock()
 PR_CACHE_TTL_S = 180
 PROJECT_SUFFIX = ".project.yaml"
 
@@ -531,6 +535,11 @@ def _repo_of(tree: Tree, project: Project) -> str | None:
 
 
 def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[str, dict]:
+    with _PR_CACHE_LOCK:
+        return _fetch_pr_states(tree, max_age_s)
+
+
+def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
     """Return {"<repo>#<n>": {state, isDraft, reviewDecision, url}} for every PR the projects name."""
     wanted: dict[str, set[int]] = {}
     for project in tree.projects.values():
@@ -541,7 +550,9 @@ def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[st
         if numbers:
             wanted.setdefault(repo, set()).update(numbers)
 
-    cache = json.loads(PR_CACHE_PATH.read_text()) if PR_CACHE_PATH.exists() else {}
+    cache = state_files.read_json(PR_CACHE_PATH, {})
+    if not isinstance(cache, dict):
+        cache = {}
     fresh = time.time() - cache.get("fetched_at", 0) < max_age_s
     states = cache.get("prs", {}) if fresh else {}
     missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
@@ -563,8 +574,7 @@ def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[st
                 pr = data.get(f"p{n}")
                 if pr:
                     states[f"{repo}#{n}"] = pr
-    triage.DATA_DIR.mkdir(exist_ok=True)
-    PR_CACHE_PATH.write_text(json.dumps({"fetched_at": time.time(), "prs": states}))
+    state_files.write_json(PR_CACHE_PATH, {"fetched_at": time.time(), "prs": states})
     return states
 
 
@@ -639,6 +649,8 @@ def derive_status(tree: Tree, pr_states: dict[str, dict]) -> None:
 
 
 BRANCH_PR_CACHE_PATH = triage.DATA_DIR / "branch_prs.json"
+# Held across the read, the GitHub lookups, and the write of BRANCH_PR_CACHE_PATH.
+_BRANCH_PR_CACHE_LOCK = threading.Lock()
 
 
 def discover_prs(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> bool:
@@ -649,9 +661,17 @@ def discover_prs(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> bool:
     "none yet", are cached for `max_age_s`. A failed lookup is skipped, so a
     GitHub outage never breaks the page.
     """
-    try:
-        cache = json.loads(BRANCH_PR_CACHE_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
+    with _BRANCH_PR_CACHE_LOCK:
+        found = _find_branch_prs(tree, max_age_s)
+    for project_id, item_id, number in found:
+        link_pr(project_id, item_id, number, root=tree.projects[project_id].path.parent)
+    return bool(found)
+
+
+def _find_branch_prs(tree: Tree, max_age_s: float) -> list[tuple[str, str, int]]:
+    """(project id, item id, PR number) for each branch item whose PR GitHub knows."""
+    cache = state_files.read_json(BRANCH_PR_CACHE_PATH, {})
+    if not isinstance(cache, dict):
         cache = {}
     now = time.time()
     query = ("query($owner: String!, $name: String!, $head: String!) { repository(owner: $owner, name: $name) {"
@@ -679,11 +699,8 @@ def discover_prs(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> bool:
                 entry = cache[key] = {"number": nodes[0]["number"] if nodes else None, "checked": now}
             if entry.get("number"):
                 found.append((project.id, item.id, entry["number"]))
-    triage.DATA_DIR.mkdir(exist_ok=True)
-    BRANCH_PR_CACHE_PATH.write_text(json.dumps(cache))
-    for project_id, item_id, number in found:
-        link_pr(project_id, item_id, number, root=tree.projects[project_id].path.parent)
-    return bool(found)
+    state_files.write_json(BRANCH_PR_CACHE_PATH, cache)
+    return found
 
 
 def load_with_status(*, max_age_s: float = PR_CACHE_TTL_S) -> Tree:

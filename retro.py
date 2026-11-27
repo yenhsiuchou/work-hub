@@ -37,6 +37,7 @@ from pathlib import Path
 
 import projects
 import settings
+import state_files
 
 RETROS_ROOT = Path(os.environ.get("RETROS_ROOT", settings.NOTES_ROOT / "retros")).expanduser()
 WORKSPACE = projects.WORKSPACE
@@ -96,11 +97,7 @@ def _read(path: Path, default=None):
 
 
 def _write(path: Path, data) -> None:
-    """Write through a temporary file and a rename, so a reader never sees half a file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
-    tmp.replace(path)
+    state_files.write_json(path, data, ensure_ascii=False, indent=1)
 
 
 def weeks() -> list[str]:
