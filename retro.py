@@ -187,15 +187,19 @@ def parse_rules(text: str) -> list[dict]:
     """Each top-level bullet under a `##` or `###` heading, with its 1-based inclusive line range.
 
     A bullet runs from its `- ` line through the indented lines after it; a
-    blank line, a heading, or unindented text ends it.
+    blank line, a heading, or unindented text (an unindented fence too) ends
+    it. A fenced block belongs to the bullet it starts inside.
     """
     rules: list[dict] = []
     section = None
     current = None
     fence = False
     for number, line in enumerate(text.split("\n"), 1):
-        if fence or line.lstrip().startswith("```"):
-            if line.lstrip().startswith("```"):
+        is_fence = line.lstrip().startswith("```")
+        if is_fence and not fence and not line[:1].isspace():
+            current = None
+        if fence or is_fence:
+            if is_fence:
                 fence = not fence
             if current is not None:
                 current["end"] = number
@@ -607,11 +611,20 @@ def start_week(week: str, redraft: bool = False) -> Path:
     if draft.exists() and not redraft:
         raise RetroError(f"{week} already has a draft; use redraft")
     with _lock:
+        if redraft and _rules_marked_retire(_read(folder / "decisions.json", {}) or {}):
+            raise RetroError(f"{week} has rules marked retire; their record lives in this draft. "
+                             "Unmark them before a re-draft")
         if redraft:
             draft.unlink(missing_ok=True)
             note = (_read(folder / "decisions.json", {}) or {}).get("note", "")
             _write(folder / "decisions.json", {"note": note} if note else {})
     return draft
+
+
+def _rules_marked_retire(decisions: dict) -> list[str]:
+    """Rules marked retire. A rule may be deleted and committed before it is marked applied,
+    so a re-draft, which would drop the record, waits for every retire mark to be undone."""
+    return [i for i, v in decisions.get("retire", {}).items() if v == "retire"]
 
 
 def run(week: str) -> int:
@@ -626,7 +639,10 @@ def run(week: str) -> int:
         attach_retire_rules(draft, _read(draft.parent / "facts.json", {}) or {})
         validate_draft(_read(draft))
     except RetroError as exc:
-        print(f"draft.json is invalid: {exc}", flush=True)
+        # A draft that failed the eligibility check must not reach the page, where it would look valid.
+        if draft.exists():
+            draft.replace(draft.with_name("draft-rejected.json"))
+        print(f"draft.json is invalid and moved to draft-rejected.json: {exc}", flush=True)
         return 1
     return 0
 
@@ -850,7 +866,8 @@ def retire_rules(week: str, log=print) -> int:
     A rule is found by its id, so a rule edited since the facts were collected
     is skipped and stays unapplied. A rule already gone with a commit whose
     trailer names this week and its id was retired by an earlier run that
-    stopped before marking it. Each rule's verdict is read again right before
+    stopped before marking it. Eligibility is checked again against AGENTS.md
+    as it is now, since only the draft vouches for it. Each rule's verdict is read again right before
     its edit, so a verdict changed on the page meanwhile is honored.
     Returns the number of rules not retired.
     """
@@ -859,6 +876,7 @@ def retire_rules(week: str, log=print) -> int:
         raise RetroError(f"{week} is closed")
     draft = {r["id"]: r for r in (_read(folder / "draft.json", {}) or {}).get("retire", [])}
     todo = [i for i, v in (_read(folder / "decisions.json", {}) or {}).get("retire", {}).items() if v == "retire"]
+    eligible = {e["id"] for e in collect_rules(week, datetime.now(timezone.utc))["entries"] if e["eligible"]}
     left = 0
     for item_id in todo:
         decisions = _read(folder / "decisions.json", {}) or {}
@@ -882,6 +900,10 @@ def retire_rules(week: str, log=print) -> int:
             continue
         if len(matches) > 1:
             log(f"{item_id}: skipped; the same rule appears {len(matches)} times")
+            left += 1
+            continue
+        if item_id not in eligible:
+            log(f"{item_id}: skipped; the rule changed in the last {RULE_PROTECTION.days} days or an earlier retro kept it")
             left += 1
             continue
         rule = matches[0]

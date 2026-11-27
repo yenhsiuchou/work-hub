@@ -1612,7 +1612,10 @@ function renderRetroToolbar(s) {
     s.stage === "failed" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", { redraft: true }) }, "Retry") : null,
     ["needs_you", "applying"].includes(s.stage) ? [
       retroSessionButton("discuss", "Discuss", "Open discussion"),
-      el("button", { title: "Collect again and write a new draft; clears every choice except the note",
+      el("button", { ...(Object.values(s.decisions.retire || {}).includes("retire")
+          || (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running"
+          ? { disabled: "", title: "Rules are marked retire, or the apply session runs; this draft holds their record. Unmark them first" }
+          : { title: "Collect again and write a new draft; clears every choice except the note" }),
         onclick: () => { if (confirm("Re-draft clears your choices on this draft (the note stays). Continue?")) retroPost("/api/retro/start", { redraft: true }); } }, "Re-draft"),
     ] : null,
     s.retro_md ? el("button", { onclick: () => openDoc(s.retro_md) }, "Open retro.md") : null,

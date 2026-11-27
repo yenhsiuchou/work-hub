@@ -268,9 +268,13 @@ and ends when facts are collected.
   buttons lock while the apply session runs. `retro.py retire <week>` deletes
   each rule marked retire, one commit each with a `Rule-Id: <week>/<id>`
   trailer, and marks it applied. It refuses a closed week, rereads each
-  verdict before its edit, skips a rule whose text changed, and skips every
-  rule while `AGENTS.md` has uncommitted changes; a rerun finds a rule an
-  earlier run committed but did not mark by its trailer. `retro.md` keeps the retired
+  verdict before its edit, checks eligibility again, skips a rule whose text
+  changed, and skips every rule while `AGENTS.md` has uncommitted changes; a
+  rerun finds a rule an earlier run committed but did not mark by its
+  trailer. A draft that fails the eligibility check moves to
+  `draft-rejected.json`. **Re-draft** is refused while any rule is marked
+  retire (the page also disables it while the apply session runs), since the
+  draft holds the record of a rule `retire` may already have deleted. `retro.md` keeps the retired
   rule's text and reason, so the user can add it back by hand.
 - **Apply**, under D, opens the apply session
   (`/weekly-retro apply <dir> [retro:<week> apply]`) for the chosen
