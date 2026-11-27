@@ -25,6 +25,7 @@ import memory_review
 import projects
 import retro
 import review_sessions
+import rule_review
 import state_files
 import toolkit
 import triage
@@ -233,6 +234,25 @@ class MemoryReviewJobs(BackgroundJobs):
             return self._launch(self.KEY, cmd, memory_review.published_path(draft), memory_review.TOOL.parent, _claude_env())
 
 
+class RuleReviewJobs(BackgroundJobs):
+    """`rule_review.py run`: one `claude -p` review of the global rules at a time."""
+
+    KEY = "rules"
+
+    def __init__(self) -> None:
+        super().__init__(triage.DATA_DIR / "rule_review_jobs.json", rule_review.TIMEOUT_S + 60)
+        self.start_lock = threading.Lock()
+
+    def start(self) -> dict:
+        with self.start_lock:
+            current = self.running(self.KEY)
+            if current:
+                return current
+            draft = rule_review.new_draft_path()
+            cmd = [sys.executable, str(rule_review.TOOL), "run", str(draft)]
+            return self._launch(self.KEY, cmd, rule_review.published_path(draft), rule_review.TOOL.parent, _claude_env())
+
+
 class PromoteJobs(BackgroundJobs):
     """`memory_review.py promote`: one background promotion of rule and skill memories at a time."""
 
@@ -285,6 +305,7 @@ class KeepAwake:
         reasons += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
         reasons += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
         reasons += ["memory promote"] if PROMOTE.running(PromoteJobs.KEY) else []
+        reasons += ["rule review"] if RULE_REVIEW.running(RuleReviewJobs.KEY) else []
         return reasons
 
     def check(self) -> None:
@@ -322,6 +343,7 @@ PREPARE = PrepareJobs()
 RETRO = RetroJobs()
 MEMORY_REVIEW = MemoryReviewJobs()
 PROMOTE = PromoteJobs()
+RULE_REVIEW = RuleReviewJobs()
 KEEP_AWAKE = KeepAwake()
 
 
@@ -332,6 +354,7 @@ def busy_cli_jobs() -> list[str]:
     busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
     busy += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
     busy += ["memory promote"] if PROMOTE.running(PromoteJobs.KEY) else []
+    busy += ["rule review"] if RULE_REVIEW.running(RuleReviewJobs.KEY) else []
     return busy
 
 
@@ -392,6 +415,16 @@ def memory_review_payload() -> dict:
             "promote_job": PROMOTE.snapshot().get(PromoteJobs.KEY), "promote_result": promote_result,
             "promote_outcomes": memory_review.promote_outcomes(),
             "promote_sessions": _memory_sessions()}
+
+
+def rule_review_payload() -> dict:
+    """The Toolkit tab's rule review: the latest valid review and the current run."""
+    try:
+        review = rule_review.latest()
+    except (OSError, json.JSONDecodeError, rule_review.RuleReviewError) as exc:
+        review = {"error": str(exc)}
+    return {"review": review, "job": RULE_REVIEW.snapshot().get(RuleReviewJobs.KEY),
+            "protection_days": rule_review.PROTECTION.days}
 
 
 def _memory_sessions() -> dict:
@@ -485,6 +518,7 @@ class Handler(BaseHTTPRequestHandler):
             days = (parse_qs(urlsplit(self.path).query).get("days") or [""])[0]
             data = toolkit.inventory(days=int(days) if days.isdigit() else toolkit.USAGE_WINDOWS[-1])
             data["memory_review"] = memory_review_payload()
+            data["rule_review"] = rule_review_payload()
             return self._json(HTTPStatus.OK, data)
         if path == "/api/projects/svg":
             project_id = (parse_qs(urlsplit(self.path).query).get("id") or [""])[0]
@@ -525,6 +559,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/memory/review":
             MEMORY_REVIEW.start()
             return self._json(HTTPStatus.ACCEPTED, memory_review_payload())
+
+        if self.path == "/api/rules/review":
+            RULE_REVIEW.start()
+            return self._json(HTTPStatus.ACCEPTED, rule_review_payload())
+
+        if self.path in ("/api/rules/retire", "/api/rules/keep"):
+            # Retire commits to the agent config on this thread: a documented slow call of a few seconds.
+            ids = body.get("ids")
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "ids must be a list of rule ids"})
+            try:
+                result = (rule_review.retire if self.path.endswith("retire") else rule_review.keep)(ids)
+            except (rule_review.RuleReviewError, OSError, subprocess.SubprocessError) as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), **rule_review_payload()})
+            return self._json(HTTPStatus.OK, {**result, **rule_review_payload()})
 
         if self.path == "/api/memory/archive":
             files = body.get("files")

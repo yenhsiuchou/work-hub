@@ -335,6 +335,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .tk-moveout { font-size: 12px; }
 .tk-moveout .row { display: grid; grid-template-columns: minmax(160px, 260px) 74px 1fr 18px; gap: 10px; align-items: center; padding: 4px 6px; border-top: 1px solid var(--border); cursor: pointer; border-radius: 4px; transition: opacity .12s; }
 .tk-memlist.promote .row { grid-template-columns: minmax(160px, 240px) 54px minmax(120px, 220px) 1fr minmax(200px, max-content) 18px; }
+.tk-memlist.rules .row { grid-template-columns: minmax(200px, 1fr) 96px minmax(90px, 150px) minmax(160px, 1fr); }
 .tk-moveout .row.locked { cursor: default; }
 .tk-promote-state { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
 .tk-promote-state.busy { color: var(--accent); }
@@ -1386,7 +1387,7 @@ function needsYou() {
     const openRetro = el("button", { onclick: () => showTab("retro") }, "Open Retro");
     if (r.remind) rows.push([`Weekly retro ${r.week} has not started`, openRetro]);
     if (r.stage === "needs_you") {
-      const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.retire || []).length + (r.pending.chosen ? 1 : 0);
+      const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.chosen ? 1 : 0);
       rows.push([`Weekly retro ${r.week} needs ${n} decision(s)`, openRetro]);
     }
     if (r.stage === "applying") {
@@ -1612,10 +1613,7 @@ function renderRetroToolbar(s) {
     s.stage === "failed" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", { redraft: true }) }, "Retry") : null,
     ["needs_you", "applying"].includes(s.stage) ? [
       retroSessionButton("discuss", "Discuss", "Open discussion"),
-      el("button", { ...(Object.values(s.decisions.retire || {}).includes("retire")
-          || (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running"
-          ? { disabled: "", title: "Rules are marked retire, or the apply session runs; this draft holds their record. Unmark them first" }
-          : { title: "Collect again and write a new draft; clears every choice except the note" }),
+      el("button", { title: "Collect again and write a new draft; clears every choice except the note",
         onclick: () => { if (confirm("Re-draft clears your choices on this draft (the note stays). Continue?")) retroPost("/api/retro/start", { redraft: true }); } }, "Re-draft"),
     ] : null,
     s.retro_md ? el("button", { onclick: () => openDoc(s.retro_md) }, "Open retro.md") : null,
@@ -1684,30 +1682,7 @@ function renderCandidates(s, closed) {
             onclick: () => decideRetro("rejected", c.id, !no),
           }, no ? "Turned down" : "Not this")),
         pick ? [field("change", "Change"), field("measure", "Measure")] : el("div", { class: "detail" }, `Measure: ${c.measure}`));
-    }));
-}
-
-// Global rules the draft proposes to retire; each needs retire or keep before the week closes.
-function renderRetire(s, closed) {
-  const verdicts = s.decisions.retire || {};
-  const applied = s.decisions.applied || {};
-  const list = s.draft.retire || [];
-  // The apply session retires the rules marked retire; a verdict changed while it runs could race its commit.
-  const applying = (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running";
-  return el("div", { class: "retro-step" },
-    el("h3", {}, "D. Global rules to retire", el("span", { class: "who" }, "— you: retire or keep each")),
-    list.length ? list.map((r) => {
-      const rule = r.rule || {};
-      return el("div", { class: `retro-card experiment ${verdicts[r.id] === "retire" ? "chosen" : ""} ${verdicts[r.id] === "keep" ? "rejected" : ""}`, title: refsTitle(r.refs) },
-        el("div", { class: "title-row" }, el("b", {}, rule.text || r.id),
-          el("span", { class: "chip area", title: rule.changed ? `Last changed ${localTime(rule.changed)}: ${rule.changed_by}` : "" }, `AGENTS.md: ${rule.section || "?"}`),
-          el("span", { class: "chip" }, r.category),
-          applied[r.id] ? el("span", { class: "chip high" }, "✓ Retired") : null),
-        el("div", { class: "detail" }, r.reason),
-        choiceButtons([["retire", "Retire", "Delete it from AGENTS.md in the apply session; retro.md keeps its text"],
-          ["keep", "Keep", "Keep it; later drafts do not propose it again until its text changes"]],
-          verdicts[r.id], (v) => decideRetro("retire", r.id, v), closed || applied[r.id] || applying));
-    }) : el("div", { class: "empty-small" }, "No global rule to retire this week."),
+    }),
     closed ? null : applySessionRow(s));
 }
 
@@ -1717,11 +1692,10 @@ function renderRetire(s, closed) {
 function applySessionRow(s) {
   const chosen = s.decisions.chosen || [];
   const work = chosen.filter((c) => c.landing !== "habit").length
-    + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length
-    + Object.values(s.decisions.retire || {}).filter((v) => v === "retire").length;
+    + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length;
   const p = s.pending;
-  const decided = !p.previous.length && !p.frictions.length && !(p.retire || []).length;
-  const waitTitle = "Decide every experiment in A, friction in B, and rule in D first";
+  const decided = !p.previous.length && !p.frictions.length;
+  const waitTitle = "Decide every experiment in A and friction in B first";
   if (!work) {
     return el("div", { class: "retro-toolbar" },
       el("button", {
@@ -1740,9 +1714,8 @@ function applySessionRow(s) {
 // experiments it has marked applied.
 function applyStatus(s, work) {
   const session = ((retroData.sessions || {})[s.week] || {}).apply;
-  const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit").map((c) => c.id)
-    .concat(Object.entries(s.decisions.retire || {}).filter(([, v]) => v === "retire").map(([id]) => id));
-  const done = markable.filter((id) => (s.decisions.applied || {})[id]).length;
+  const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit");
+  const done = markable.filter((c) => (s.decisions.applied || {})[c.id]).length;
   const progress = markable.length ? `${done}/${markable.length} applied` : "";
   if (!session) return el("span", { class: "detail" }, `${work} change(s): the session edits, reviews, and commits each one, then closes the week`);
   const [cls, text] = {
@@ -1776,7 +1749,7 @@ function renderRetro() {
   root.append(...[renderRetroToolbar(s), cliLine(retroData.claude_cli), metricsTable(), missing, failure].filter(Boolean));
   if (s.stage === "not_started") {
     root.append(el("div", { class: "empty-small" },
-      "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions, experiment candidates, and global rules to retire. You then decide in A–D, apply, and close the week."));
+      "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions and experiment candidates. You then decide in A–C, apply, and close the week."));
     return;
   }
   if (s.stage === "running") {
@@ -1788,7 +1761,7 @@ function renderRetro() {
     el("div", { class: "retro-summary", title: refsTitle(s.draft.summary_refs) },
       Array.isArray(s.draft.summary) ? el("ul", {}, s.draft.summary.map((line) => el("li", {}, line))) : s.draft.summary),
     retroTime(s.draft.time || []),
-    renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed), renderRetire(s, closed)].filter(Boolean));
+    renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed)].filter(Boolean));
 }
 
 // One row per area: the area (its evidence on hover), a bar of its share, and the share in percent.
@@ -1825,6 +1798,8 @@ let toolkitHook = store("toolkit-hook") || "";
 const TK_USE = [["typed", "var(--s1)", "Typed"], ["auto", "var(--s2)", "Auto"]];
 const TK_REASONS = { done: "Done", course: "Course", duplicate: "Duplicate", stale: "Stale" };
 const TK_TARGETS = { hook: "Hook", rule: "Rule", skill: "Skill" };
+const TK_CATEGORIES = { subsumed: "Subsumed", "model-default": "Model default", obsolete: "Obsolete", "too-specific": "Too specific" };
+const toolkitRuleChosen = new Set();
 
 async function loadToolkit() {
   try {
@@ -1838,7 +1813,9 @@ async function loadToolkit() {
   const mr = toolkitData.memory_review || {};
   const promoting = mr.promote_job && mr.promote_job.status === "running";
   const inSession = Object.values(mr.promote_sessions || {}).some((x) => x.state === "running" || x.state === "waiting");
-  if (currentTab === "toolkit" && ((job && job.status === "running") || promoting)) toolkitPoll = setTimeout(loadToolkit, 5000);
+  const ruleJob = toolkitData.rule_review && toolkitData.rule_review.job;
+  const reviewingRules = ruleJob && ruleJob.status === "running";
+  if (currentTab === "toolkit" && ((job && job.status === "running") || promoting || reviewingRules)) toolkitPoll = setTimeout(loadToolkit, 5000);
   else if (currentTab === "toolkit" && (inSession || toolkitPromoteOpened.size)) toolkitPoll = setTimeout(loadToolkit, 20000);
 }
 
@@ -2118,6 +2095,64 @@ function tkMemory(d) {
   return tkPanel(title, note, failed, highlights, promoteFailed, promote, moveOut);
 }
 
+async function startRuleReview() {
+  if (toolkitBusy) return;
+  toolkitBusy = true;
+  renderToolkit();
+  const res = await post("/api/rules/review").finally(() => { toolkitBusy = false; });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); return; }
+  loadToolkit();
+}
+
+// Retires or keeps the chosen rules; retire commits each deletion to the agent config.
+async function decideRules(action) {
+  const ids = [...toolkitRuleChosen];
+  if (!ids.length || toolkitBusy) return;
+  toolkitBusy = true;
+  renderToolkit();
+  const res = await post(`/api/rules/${action}`, { ids }).finally(() => { toolkitBusy = false; });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); loadToolkit(); return; }
+  toolkitRuleChosen.clear();
+  toast(action === "retire" ? `Retired ${res.data.retired.length}; recorded in ${res.data.archive}` : `Kept ${res.data.kept.length}`);
+  loadToolkit();
+}
+
+function tkRules(d) {
+  const rr = d.rule_review || {};
+  const { review, job } = rr;
+  const running = job && job.status === "running";
+  const action = el("button", { class: "tk-act primary", ...(running || toolkitBusy ? { disabled: "" } : {}), onclick: startRuleReview,
+    title: `Run Claude over the global rules in AGENTS.md and propose up to 3 to retire. Rules changed in the last ${rr.protection_days} days, and rules you kept, are not proposed` },
+    running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : review && !review.error ? "Review again" : "Review");
+  const title = el("span", {}, el("span", { class: "tk-link", title: "Open AGENTS.md", onclick: () => review && review.rules_file && openDoc(review.rules_file) }, "Global rules"), action);
+  const note = review && !review.error ? `reviewed ${ago(review.generated_at)}` : null;
+  const failed = job && job.status === "failed" ? el("div", { class: "tk-error" }, `Last review failed: ${job.message}`) : null;
+  if (!review || review.error) {
+    return tkPanel(title, null, failed, review && review.error ? el("div", { class: "tk-error" }, review.error)
+      : el("div", { class: "empty-small" }, running ? "Claude is reading every rule; this takes a few minutes." : "Press Review for the global rules worth retiring."));
+  }
+  const items = review.retire;
+  [...toolkitRuleChosen].filter((id) => !items.some((i) => i.id === id)).forEach((id) => toolkitRuleChosen.delete(id));
+  const n = toolkitRuleChosen.size;
+  const off = toolkitBusy || !n ? { disabled: "" } : {};
+  const head = el("div", { class: "tk-moveout-head" },
+    el("span", { class: "head-label", title: "Click a rule to choose it. Retire deletes it from AGENTS.md (one commit each) and records its text and reason in the rule archive; Keep stops proposing it until its text changes" }, `Retire ${items.length}`),
+    el("span", { class: "tk-archive" },
+      el("button", { ...(n ? {} : { disabled: "" }), onclick: () => { toolkitRuleChosen.clear(); renderToolkit(); } }, "Clear"), " ",
+      el("button", { ...off, onclick: () => decideRules("keep") }, `Keep ${n}`), " ",
+      el("button", { class: "primary", ...off, onclick: () => decideRules("retire") }, `Retire ${n}`)));
+  const rows = el("div", { class: "tk-moveout" }, items.map((i) => el("div", {
+    class: `row${toolkitRuleChosen.has(i.id) ? " struck" : ""}`,
+    onclick: () => { toolkitRuleChosen.has(i.id) ? toolkitRuleChosen.delete(i.id) : toolkitRuleChosen.add(i.id); renderToolkit(); },
+    title: [i.rule.text, `Why: ${i.reason}`, i.evidence && `Evidence: ${i.evidence}`, `Last changed ${new Date(i.rule.changed).toLocaleDateString()}: ${i.rule.changed_by}`].filter(Boolean).join("\n\n") },
+    el("span", { class: "title" }, i.rule.text),
+    el("span", { class: "chip" }, TK_CATEGORIES[i.category] || i.category),
+    el("span", { class: "dest" }, i.rule.section),
+    el("span", { class: "why" }, i.reason))));
+  return tkPanel(title, note, failed,
+    el("div", { class: "tk-memlist moveout rules" }, head, items.length ? rows : el("div", { class: "empty-small" }, "No rule to retire.")));
+}
+
 // Renders a docstring's paragraphs, Markdown tables, and `code` spans.
 function tkDoc(text) {
   const inline = (s) => s.split(/(`[^`]+`)/).map((part) => part.startsWith("`") && part.endsWith("`") && part.length > 1 ? el("code", {}, part.slice(1, -1)) : part);
@@ -2167,6 +2202,7 @@ function renderToolkit() {
     tkSkills(d),
     tkFlows(d),
     tkHooks(d),
+    tkRules(d),
     tkMemory(d));
 }
 
