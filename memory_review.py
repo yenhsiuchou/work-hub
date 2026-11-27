@@ -401,8 +401,13 @@ For each memory:
 1. Read the memory and the destination. If the destination already states the
    rule, or the suggestion no longer fits, tell me and skip it. When an open
    question is listed, settle it with me first.
-2. For a hook, show me the script and the settings entry and wait for my OK
-   before you write them. For a rule or a skill, write the change.
+2. For a hook, change nothing yet. First explain what the hook would do: which
+   commands or events trigger it, what it blocks or warns about, how often it
+   fires in normal work, what it costs (such as a network call or a delay),
+   and whether a rule alone would be enough. Then discuss it with me. Only
+   after I decide to make the hook, show me the script and the settings entry
+   and wait for my OK before you write them. For a rule or a skill, write the
+   change.
 3. Keep only the lasting rule. Leave out the dates, the history, and the
    project state the memory also holds; if any of that is still worth keeping,
    tell me before you archive.
