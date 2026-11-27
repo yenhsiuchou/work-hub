@@ -3,7 +3,7 @@
   "publisher": "local",
   "displayName": "Work Hub",
   "description": "Status bar button that opens the local PR review queue in an editor tab, and starts its server when PRs wait on auto-merge.",
-  "version": "0.0.10",
+  "version": "0.0.11",
   "license": "UNLICENSED",
   "engines": { "vscode": "^1.80.0" },
   "main": "./extension.js",
