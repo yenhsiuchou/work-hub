@@ -25,6 +25,7 @@ import memory_review
 import projects
 import retro
 import review_sessions
+import state_files
 import toolkit
 import triage
 
@@ -99,7 +100,7 @@ class BackgroundJobs:
 
     def _save(self, jobs: dict) -> None:
         triage.DATA_DIR.mkdir(exist_ok=True)
-        self.path.write_text(json.dumps(jobs, indent=1))
+        state_files.write_json(self.path, jobs, indent=1)
 
     @staticmethod
     def _output(job: dict) -> str:
@@ -156,7 +157,12 @@ class BackgroundJobs:
             result = {"status": "done" if ok else "failed",
                       "message": tail if ok else (tail or f"exited with {proc.returncode}") + ("" if output.exists() else f" (no {output.name} written)")}
         except subprocess.TimeoutExpired:
-            proc.kill()
+            # The job runs in its own session; kill its whole group, so a child such as `claude -p` stops too.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
             result = {"status": "failed", "message": "Timed out"}
         except Exception as exc:  # report any failure to the page
             result = {"status": "failed", "message": str(exc)}
