@@ -564,13 +564,13 @@ class Handler(BaseHTTPRequestHandler):
             RULE_REVIEW.start()
             return self._json(HTTPStatus.ACCEPTED, rule_review_payload())
 
-        if self.path in ("/api/rules/retire", "/api/rules/keep"):
+        if self.path == "/api/rules/retire":
             # Retire commits to the agent config on this thread: a documented slow call of a few seconds.
             ids = body.get("ids")
             if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "ids must be a list of rule ids"})
             try:
-                result = (rule_review.retire if self.path.endswith("retire") else rule_review.keep)(ids)
+                result = rule_review.retire(ids)
             except (rule_review.RuleReviewError, OSError, subprocess.SubprocessError) as exc:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc), **rule_review_payload()})
             return self._json(HTTPStatus.OK, {**result, **rule_review_payload()})

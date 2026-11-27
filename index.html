@@ -2107,16 +2107,16 @@ async function startRuleReview() {
   loadToolkit();
 }
 
-// Retires or keeps the chosen rules; retire commits each deletion to the agent config.
-async function decideRules(action) {
+// Retires the chosen rules; each deletion is its own commit in the agent config.
+async function retireRules() {
   const ids = [...toolkitRuleChosen];
   if (!ids.length || toolkitBusy) return;
   toolkitBusy = true;
   renderToolkit();
-  const res = await post(`/api/rules/${action}`, { ids }).finally(() => { toolkitBusy = false; });
+  const res = await post("/api/rules/retire", { ids }).finally(() => { toolkitBusy = false; });
   if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); loadToolkit(); return; }
   toolkitRuleChosen.clear();
-  toast(action === "retire" ? `Retired ${res.data.retired.length}; recorded in ${res.data.archive}` : `Kept ${res.data.kept.length}`);
+  toast(`Retired ${res.data.retired.length}; recorded in ${res.data.archive}`);
   loadToolkit();
 }
 
@@ -2125,7 +2125,7 @@ function tkRules(d) {
   const { review, job } = rr;
   const running = job && job.status === "running";
   const action = el("button", { class: "tk-act primary", ...(running || toolkitBusy ? { disabled: "" } : {}), onclick: startRuleReview,
-    title: `Run Claude over the global rules in AGENTS.md and propose up to 3 to retire. Rules changed in the last ${rr.protection_days} days, and rules you kept, are not proposed` },
+    title: `Run Claude over the global rules in AGENTS.md and propose up to 3 to retire. Rules changed in the last ${rr.protection_days} days are not proposed` },
     running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : review && !review.error ? "Review again" : "Review");
   const title = el("span", {}, el("span", { class: "tk-link", title: "Open AGENTS.md", onclick: () => review && review.rules_file && openDoc(review.rules_file) }, "Global rules"), action);
   const note = review && !review.error ? `reviewed ${ago(review.generated_at)}` : null;
@@ -2139,11 +2139,10 @@ function tkRules(d) {
   const n = toolkitRuleChosen.size;
   const off = toolkitBusy || !n ? { disabled: "" } : {};
   const head = el("div", { class: "tk-moveout-head" },
-    el("span", { class: "head-label", title: "Click a rule to choose it. Retire deletes it from AGENTS.md (one commit each) and records its text and reason in the rule archive; Keep stops proposing it until its text changes" }, `Retire ${items.length}`),
+    el("span", { class: "head-label", title: "Click a rule to choose it. Retire deletes it from AGENTS.md (one commit each) and records its text and reason in the rule archive. Rules you leave unchosen stay" }, `Retire ${items.length}`),
     el("span", { class: "tk-archive" },
       el("button", { ...(n ? {} : { disabled: "" }), onclick: () => { toolkitRuleChosen.clear(); renderToolkit(); } }, "Clear"), " ",
-      el("button", { ...off, onclick: () => decideRules("keep") }, `Keep ${n}`), " ",
-      el("button", { class: "primary", ...off, onclick: () => decideRules("retire") }, `Retire ${n}`)));
+      el("button", { class: "primary", ...off, onclick: retireRules }, `Retire ${n}`)));
   const rows = el("div", { class: "tk-moveout" }, items.map((i) => el("div", {
     class: `row${toolkitRuleChosen.has(i.id) ? " struck" : ""}`,
     onclick: () => { toolkitRuleChosen.has(i.id) ? toolkitRuleChosen.delete(i.id) : toolkitRuleChosen.add(i.id); renderToolkit(); },

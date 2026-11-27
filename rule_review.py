@@ -1,4 +1,4 @@
-"""Rule review for the Toolkit tab: propose global rules to retire, then retire or keep the chosen ones.
+"""Rule review for the Toolkit tab: propose global rules to retire, then retire the chosen ones.
 
 The global rules are the top-level bullets of the agent config's AGENTS.md.
 Promotions and experiments add rules; this review is where they shrink. It
@@ -12,19 +12,18 @@ runs only when the user presses Review rules.
               when it is valid
     retire    deletes each chosen rule from AGENTS.md, one commit each, then
               appends its text and the reason to the rule archive
-    keep      records the chosen rules as kept
 
 A rule's id hashes its section and text, so a rule edited since is a new
 rule. A rule is eligible once its lines have not changed for PROTECTION
-(`git blame`) and it is not kept; editing a kept rule makes it eligible again
-once the protection ends. The page shows the latest review without the
-entries that are no longer in AGENTS.md or that the user kept.
+(`git blame`). A rule the user leaves unchosen stays and may be proposed
+again by a later review. The page shows the latest review without the
+entries that are no longer in AGENTS.md.
 
 The rule archive lives beside the memory archive: one Markdown file per day
 with each retired rule's section, text, category, and reason, so the user can
-add a rule back by hand. kept.json in the same folder holds the kept ids.
+add a rule back by hand.
 
-Retire and keep hold one file lock, since the server and the CLI are separate
+Retire holds a file lock, since the server and the CLI are separate
 processes. Retire runs git on the request thread: it is a documented slow
 call of a few seconds.
 
@@ -32,7 +31,6 @@ CLI:
     python3 rule_review.py run <draft path>   run claude, validate, publish
     python3 rule_review.py latest              print the latest review
     python3 rule_review.py retire <id>...      retire rules of the latest review
-    python3 rule_review.py keep <id>...        keep rules of the latest review
 """
 
 from __future__ import annotations
@@ -53,7 +51,6 @@ import state_files
 RULES_FILE = Path(os.environ.get("RULE_REVIEW_RULES", settings.AGENT_CONFIG_ROOT / "AGENTS.md")).expanduser()
 REVIEW_DIR = Path(__file__).resolve().parent / "data" / "rule_review"
 ARCHIVE_ROOT = Path(os.environ.get("RULE_ARCHIVE_ROOT", settings.NOTES_ROOT / "rule-archive")).expanduser()
-KEPT_FILE = ARCHIVE_ROOT / "kept.json"
 LOCK_FILE = REVIEW_DIR / "rules.lock"
 TOOL = Path(__file__).resolve()
 MODEL = os.environ.get("RULE_REVIEW_MODEL", "claude-opus-5-5")
@@ -139,23 +136,17 @@ def _blame() -> dict[int, tuple[datetime, str]]:
     return lines
 
 
-def kept() -> dict[str, dict]:
-    data = state_files.read_json(KEPT_FILE, {})
-    return data if isinstance(data, dict) else {}
-
-
 def collect_rules(now: datetime | None = None) -> list[dict]:
     """Every rule with its last change and whether a review may propose retiring it."""
     now = now or datetime.now(timezone.utc)
     blame = _blame()
-    kept_ids = kept()
     out = []
     for r in parse_rules(RULES_FILE.read_text(encoding="utf-8")):
         changes = [blame[n] for n in range(r["start"], r["end"] + 1) if n in blame]
         moment, subject = max(changes, key=lambda c: c[0]) if changes else (now, "")
         out.append({"id": r["id"], "section": r["section"], "text": r["text"],
-                    "changed": moment.isoformat(), "changed_by": subject, "kept": r["id"] in kept_ids,
-                    "eligible": moment <= now - PROTECTION and r["id"] not in kept_ids})
+                    "changed": moment.isoformat(), "changed_by": subject,
+                    "eligible": moment <= now - PROTECTION})
     return out
 
 
@@ -291,7 +282,7 @@ def run(draft: Path) -> int:
 
 
 def latest() -> dict | None:
-    """The newest valid review, without the entries no longer in AGENTS.md or kept since.
+    """The newest valid review, without the entries no longer in AGENTS.md.
 
     When none validates, the newest one's error is raised.
     """
@@ -305,8 +296,7 @@ def latest() -> dict | None:
             first_error = first_error or RuleReviewError(f"{path.name}: {exc}")
             continue
         present = {r["id"] for r in parse_rules(RULES_FILE.read_text(encoding="utf-8"))}
-        kept_ids = kept()
-        review["retire"] = [i for i in review["retire"] if i["id"] in present and i["id"] not in kept_ids]
+        review["retire"] = [i for i in review["retire"] if i["id"] in present]
         review["path"] = str(path)
         review["rules_file"] = str(RULES_FILE)
         return review
@@ -315,7 +305,7 @@ def latest() -> dict | None:
     return None
 
 
-# ---------------------------------------------------------------- retire and keep
+# ---------------------------------------------------------------- retire
 
 
 def _entries(ids: list[str]) -> list[dict]:
@@ -334,18 +324,6 @@ def _locked(action):
     with open(LOCK_FILE, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return action()
-
-
-def keep(ids: list[str]) -> dict:
-    def action():
-        entries = _entries(ids)
-        data = kept()
-        now = datetime.now(timezone.utc).isoformat()
-        for e in entries:
-            data[e["id"]] = {"at": now, "section": e["rule"]["section"], "text": e["rule"]["text"]}
-        state_files.write_json(KEPT_FILE, data, ensure_ascii=False, indent=1)
-        return {"kept": [e["id"] for e in entries]}
-    return _locked(action)
 
 
 def retire(ids: list[str]) -> dict:
@@ -422,8 +400,8 @@ def main(argv: list[str]) -> int:
             json.dump(latest(), sys.stdout, ensure_ascii=False, indent=1)
             print()
             return 0
-        if len(argv) >= 2 and argv[0] in ("retire", "keep"):
-            result = (retire if argv[0] == "retire" else keep)(argv[1:])
+        if len(argv) >= 2 and argv[0] == "retire":
+            result = retire(argv[1:])
             print(json.dumps(result, ensure_ascii=False))
             return 0
     except (RuleReviewError, OSError) as exc:

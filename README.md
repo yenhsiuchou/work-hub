@@ -161,7 +161,7 @@ starting the server to pick another model.
 - `claude_cli.py`: the `claude` CLI version check and update.
 - `toolkit.py`: the Toolkit tab's inventory and skill usage.
 - `memory_review.py`: the Toolkit tab's memory review and archiving.
-- `rule_review.py`: the Toolkit tab's review of the global rules: retire or keep.
+- `rule_review.py`: the Toolkit tab's review of the global rules and their retirement.
 - `data/`: last result (`latest.json`), Done marks (`done.json`), and
   auto-merge requests (`auto_merge.json`).
 
@@ -314,17 +314,16 @@ reads it from the source files on each load, so it cannot drift from them:
   It proposes up to 3 rules to retire, each with a category (subsumed, model
   default, obsolete, too specific), a reason, and the evidence in its
   tooltip. A rule is proposed only when its lines have not changed for 2
-  weeks (`git blame`) and you have not kept it; `run` rejects any other. A
+  weeks (`git blame`); `run` rejects any other. A
   rule's id hashes its section and text, so editing a rule makes it a new
   rule. Click rows to choose them. **Retire** deletes each one from
   `AGENTS.md` in its own commit (the message holds the rule text; nothing is
   pushed) and appends its text and reason to
   `<notes_root>/rule-archive/<date>.md`, so you can add it back by hand. It
   refuses while `AGENTS.md` has uncommitted changes, and it runs git on the
-  request thread, which takes a few seconds. **Keep** records the rule in
-  `rule-archive/kept.json`, and later reviews skip it until its text changes.
-  The page shows the newest review without the rules already retired or
-  kept. Reviews are kept in `data/rule_review/`.
+  request thread, which takes a few seconds. A rule you leave unchosen stays,
+  and a later review may propose it again. The page shows the newest review
+  without the rules already retired. Reviews are kept in `data/rule_review/`.
 - **Memory**: **Review** runs `memory_review.py`, one `claude -p` pass over
   every memory of the review workspace, in the background. It shows 5-8
   highlights as short bullets, and the memories worth moving out, each with a
