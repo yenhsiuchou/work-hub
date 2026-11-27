@@ -1,0 +1,2045 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work Hub</title>
+<style>
+:root {
+  --bg: #ffffff; --panel: #f6f7f9; --border: #e3e5e8; --text: #1f2328; --muted: #656d76;
+  --accent: #0b6bcb; --accent-text: #ffffff;
+  --pr: #6e40c9; --pr-bg: #f1ebff;
+  --need: #1b7fa8; --need-bg: #e3f4fb;
+  --exp: #4f55c8; --exp-bg: #eeeffc;
+  --high: #1a7f37; --high-bg: #dafbe1; --med: #9a6700; --med-bg: #fff8c5; --low: #656d76; --low-bg: #eef0f2;
+  --warn: #cf222e; --warn-bg: #ffebe9; --merge: #1f883d;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s-other: #a0a6ad;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e; --panel: #252526; --border: #3a3d41; --text: #d4d4d4; --muted: #9da3ab;
+    --accent: #3794ff; --accent-text: #ffffff;
+    --pr: #b49cf5; --pr-bg: #2d2745;
+    --need: #4fb3d9; --need-bg: #17303b;
+    --exp: #9fa4f0; --exp-bg: #262840;
+    --high: #73c991; --high-bg: #1f3a28; --med: #e2c08d; --med-bg: #3d3420; --low: #9da3ab; --low-bg: #2d2f33;
+    --warn: #f48771; --warn-bg: #4b2420; --merge: #238636;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s-other: #6b7178;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", sans-serif;
+}
+header {
+  position: sticky; top: 0; z-index: 1; background: var(--bg);
+  border-bottom: 1px solid var(--border); padding: 10px 16px;
+  display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+}
+h1 { font-size: 14px; margin: 0; font-weight: 600; }
+button, select {
+  font: inherit; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 4px; padding: 3px 9px; cursor: pointer;
+}
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.merge { background: var(--merge); color: #ffffff; border-color: var(--merge); }
+button:disabled { opacity: .55; cursor: default; }
+label { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); cursor: pointer; }
+#status { color: var(--muted); margin-left: auto; font-size: 12px; }
+#log {
+  display: none; margin: 8px 16px 0; padding: 8px 10px; background: var(--panel);
+  border-radius: 4px; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--muted); white-space: pre-wrap;
+}
+#log.error { color: var(--warn); background: var(--warn-bg); }
+main { padding: 4px 16px 32px; max-width: 980px; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 6px; cursor: pointer; user-select: none; }
+h2:hover { color: var(--text); }
+h2 .caret { display: inline-block; width: 1.1em; }
+.pr { display: grid; grid-template-columns: 26px 1fr; gap: 0 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.rank { font-weight: 600; color: var(--muted); text-align: right; padding-top: 1px; }
+.rank.approved { color: var(--high); }
+.rank.needs_response { color: var(--warn); }
+.title-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.title { font-weight: 600; color: var(--text); text-decoration: none; cursor: pointer; }
+.title:hover { color: var(--accent); }
+.num { color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.chip { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--low-bg); color: var(--low); white-space: nowrap; }
+.chip.high { background: var(--high-bg); color: var(--high); }
+.chip.medium { background: var(--med-bg); color: var(--med); }
+.chip.warn { background: var(--warn-bg); color: var(--warn); }
+.chip.area { background: transparent; border: 1px solid var(--border); color: var(--text); }
+.summary { margin: 2px 0; white-space: pre-line; }
+.reason { color: var(--muted); font-size: 12px; }
+.actions { display: flex; gap: 6px; margin-top: 6px; }
+.actions button { font-size: 12px; padding: 1px 8px; }
+.done .title, .done .summary { opacity: .6; }
+.hidden-list { margin-top: 18px; color: var(--muted); }
+.hidden-list summary { cursor: pointer; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.hidden-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.hidden-row button { font-size: 12px; padding: 1px 8px; }
+.empty { color: var(--muted); padding: 24px 0; }
+#toast {
+  position: fixed; bottom: 14px; right: 16px; background: var(--text); color: var(--bg);
+  padding: 5px 10px; border-radius: 4px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+#toast.show { opacity: .92; }
+.tabs { display: inline-flex; gap: 2px; }
+.tabs button { border-radius: 4px; }
+.tabs button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+#projects { display: none; padding: 8px 16px 32px; }
+#projects { max-width: none; }
+.proj-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
+.proj-node { padding: 5px 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); }
+.proj-node:hover { background: var(--panel); }
+.proj-node.selected { background: var(--panel); font-weight: 600; }
+.proj-node .count { color: var(--muted); font-weight: normal; }
+.proj-detail { padding: 8px 0 16px 18px; border-left: 2px solid var(--accent); margin-bottom: 8px; }
+.proj-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
+.proj-head h3 { margin: 0; font-size: 15px; }
+.proj-path a { color: var(--accent); cursor: pointer; }
+.doc-link { margin-left: 12px; font-size: 12px; font-weight: normal; color: var(--accent); cursor: pointer; }
+.doc-link:hover { text-decoration: underline; }
+.head-label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-right: 2px; }
+.proj-path { color: var(--muted); font-size: 11px; margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--border); word-break: break-all; }
+.proj-graph { background: #ffffff; border: 1px solid var(--border); border-radius: 4px; padding: 6px; overflow: auto; margin-bottom: 10px; }
+.proj-graph img { max-width: 100%; display: block; }
+.chip.ready { background: var(--accent); color: var(--accent-text); }
+.board-wrap { overflow-x: auto; padding: 4px 0 8px; }
+.board { position: relative; }
+.board svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; transition: opacity .12s; }
+.edge.after { stroke-dasharray: 5 4; }
+.edge.critical { stroke: var(--accent); stroke-width: 2.4; opacity: .9; }
+.board.focus .edge { opacity: .08; }
+.board.focus .edge.hl { opacity: 1; }
+.board.focus .card { opacity: .35; }
+.board.focus .card.hl { opacity: 1; }
+.card {
+  position: absolute; box-sizing: border-box; border-radius: 8px; padding: 7px 10px;
+  background: var(--panel); border: 1.5px solid var(--border); display: flex; flex-direction: column; gap: 2px;
+  transition: opacity .12s, box-shadow .12s; overflow: hidden;
+}
+.card:hover { box-shadow: 0 2px 10px rgba(0,0,0,.15); }
+.card .group { font-size: 10.5px; color: #8b7fd1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.grouped { border-left: 4px solid #8b7fd1; }
+.card .head { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.card .head b { font-size: 13px; white-space: nowrap; }
+.card .prs { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .prs a { color: var(--accent); cursor: pointer; margin-left: 4px; }
+.card .prs a.pr-num { font-size: 13px; font-weight: 700; }
+.card .prs a.pr-num:hover { text-decoration: underline; }
+.card .ctitle { font-size: 12px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.card .pill { font-size: 10px; font-weight: 600; padding: 0 7px; border-radius: 9px; background: var(--low-bg); color: var(--low); white-space: nowrap; }
+.card .foot button { font-size: 11px; padding: 0 7px; }
+.card.done { background: var(--high-bg); border-color: transparent; }
+.card.done .pill { background: transparent; color: var(--high); }
+.card.progress { background: var(--med-bg); border-color: var(--med); }
+.card.pr { background: var(--pr-bg); border-color: var(--pr); }
+.card.pr .pill { background: var(--pr); color: var(--bg); }
+.card.progress .pill { background: var(--med); color: var(--bg); }
+.card.ready { background: var(--bg); border: 2px solid var(--accent); }
+.card.ready .pill { background: var(--accent); color: var(--accent-text); }
+.card.closed { background: var(--warn-bg); border-color: var(--warn); }
+.card.todo { color: var(--muted); }
+.card.optional { border-style: dashed; }
+.card.external { border-style: dotted; opacity: .75; }
+.board-summary { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; color: var(--muted); font-size: 12px; margin: 4px 0 6px; }
+.board-summary .done-list { color: var(--high); }
+.board-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin-top: 4px; }
+.board-legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1.5px solid var(--border); }
+.board-legend .l-progress::before { background: var(--med-bg); border-color: var(--med); }
+.board-legend .l-pr::before { background: var(--pr-bg); border-color: var(--pr); }
+.board-legend .l-ready::before { border: 2px solid var(--accent); }
+.board-legend .l-todo::before { background: var(--panel); }
+.board-legend .l-done::before { background: var(--high-bg); border-color: transparent; }
+.board-legend .l-critical::before { height: 0; border: 0; border-top: 2.5px solid var(--accent); width: 16px; vertical-align: 3px; }
+.stages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 10px; }
+.stage { display: inline-flex; flex-direction: column; padding: 4px 10px; border-radius: 8px; border: 1.5px solid var(--border); background: var(--panel); min-width: 110px; }
+.stage b { font-size: 12px; }
+.stage span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.stage.done { background: var(--high-bg); border-color: transparent; }
+.stage.done b { color: var(--high); }
+.stage.current { background: var(--med-bg); border-color: var(--med); }
+.stage.todo { opacity: .6; }
+.stage-arrow { color: var(--muted); }
+.runs { margin: 0 0 8px; font-size: 12px; }
+.invariants { margin: 0 0 8px; font-size: 12px; display: grid; gap: 2px; }
+.card .work { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .work.needs_you, .card .work.invalid, .card .work.stale, .card .work.waiting { color: var(--med); font-weight: 600; }
+.card .work.interrupted { color: var(--low); background: var(--med-bg); font-weight: 600; }
+.build-slots { font-size: 12px; margin: 0 0 8px; color: var(--muted); }
+.build-slots b { color: var(--text, inherit); }
+.courses { margin: 0 0 8px; font-size: 12px; display: grid; gap: 3px; }
+.course { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.courses a, .card a.learn { color: var(--accent); cursor: pointer; }
+.course a.chapter { opacity: .85; }
+.card a.learn { font-size: 10.5px; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.band-label { position: absolute; top: 0; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); text-align: center; text-transform: capitalize; }
+.dwarn { font-size: 11px; color: var(--med); margin-top: 3px; }
+.run.running { color: var(--accent); }
+.run.stalled { color: var(--warn); }
+.run.finished { color: var(--high); }
+.run a { color: var(--accent); cursor: pointer; }
+.card .choice { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.superseded { opacity: .45; }
+.chip.badge { margin-right: 8px; font-weight: normal; }
+.chip.info { background: transparent; border: 1px solid var(--accent); color: var(--accent); }
+.needs-you { margin: 4px 0 12px; padding: 8px 10px; border-radius: 6px; background: var(--panel); }
+.needs-you h4 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.needs-you.pending { background: var(--need-bg); border-left: 4px solid var(--need); }
+.needs-you.pending h4 { color: var(--need); }
+.needs-you.pending .need { border-top-color: color-mix(in srgb, var(--need) 30%, transparent); }
+.need { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; border-top: 1px solid var(--border); }
+.need-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.need-actions button { font-size: 12px; padding: 1px 8px; }
+.empty-small { color: var(--muted); font-size: 12px; }
+.head-gap { flex: 1; }
+.updated { color: var(--muted); font-size: 12px; align-self: center; }
+.updated.stale { color: var(--med); }
+.proj-form h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 6px; }
+.proj-form { display: grid; gap: 6px; margin: 8px 0; padding: 8px; background: var(--panel); border-radius: 4px; }
+.proj-form input, .proj-form select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; width: 100%; }
+.proj-form label { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
+.suggestion { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.suggestion .reason { margin: 2px 0 4px; }
+#retro { display: none; padding: 8px 16px 32px; max-width: 980px; }
+.retro-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; }
+.retro-step { margin: 14px 0 0; }
+.retro-step h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 4px; }
+.retro-step h3 .who { text-transform: none; letter-spacing: 0; font-weight: normal; margin-left: 6px; }
+.retro-card { padding: 8px 0; border-bottom: 1px solid var(--border); display: grid; gap: 3px; }
+.retro-card .title-row b { font-weight: 600; }
+.retro-card .detail { color: var(--muted); }
+.retro-card.chosen { border-left: 3px solid var(--accent); padding-left: 8px; }
+.retro-card input, .retro-step textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; width: 100%; }
+.retro-step textarea { min-height: 52px; resize: vertical; }
+.choice { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.choice button { font-size: 12px; padding: 1px 8px; }
+.choice button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.metrics { border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+.metric-groups { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 4px; }
+.metric-group h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.metric-group .tiles { display: flex; gap: 6px; }
+.tile { min-width: 92px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.tile .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .label { font-size: 12px; color: var(--muted); }
+.tile .delta { font-size: 11px; color: var(--muted); }
+.tile .delta.better { color: var(--high); }
+.tile .delta.worse { color: var(--warn); }
+.metric-more { font-size: 12px; margin-bottom: 4px; }
+.metric-more summary { cursor: pointer; color: var(--muted); }
+.metrics th, .metrics td { padding: 2px 10px 2px 0; text-align: right; white-space: nowrap; }
+.metrics th:first-child, .metrics td:first-child { text-align: left; color: var(--muted); }
+.metrics td.better { color: var(--high); }
+.metrics td.worse { color: var(--warn); }
+.metrics .now { font-weight: 600; }
+.retro-summary ul { margin: 0; padding-left: 18px; }
+.retro-summary { margin: 10px 0 6px; padding: 8px 12px; background: var(--panel); border-left: 3px solid var(--accent); border-radius: 4px; }
+.retro-time { display: grid; grid-template-columns: minmax(0, 1fr) 120px 44px; gap: 2px 10px; align-items: center; margin: 6px 0 4px; }
+.retro-time .area { min-width: 0; }
+.retro-time .bar { height: 8px; background: var(--low-bg); border-radius: 4px; overflow: hidden; }
+.retro-time .bar span { display: block; height: 100%; background: var(--accent); }
+.retro-time .share { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.retro-card.friction { border: 0; border-left: 3px solid var(--med); background: var(--med-bg); border-radius: 4px; padding: 8px 10px; margin: 6px 0; }
+.retro-card.friction.problem { border-left-color: var(--warn); background: var(--warn-bg); }
+.retro-card.friction.not { border-left-color: var(--low); background: var(--low-bg); opacity: .75; }
+.retro-card.experiment { border: 0; border-left: 3px solid var(--exp); background: var(--exp-bg); border-radius: 4px; padding: 8px 10px; margin: 6px 0; opacity: .8; }
+.retro-card.experiment.applied { border-left-color: var(--low); background: var(--low-bg); opacity: .55; }
+.retro-card.experiment.rejected { border-left-color: var(--low); background: var(--low-bg); opacity: .55; }
+.retro-card.experiment.rejected .title-row b { text-decoration: line-through; }
+.retro-card.experiment.chosen { border-left-width: 5px; opacity: 1; box-shadow: inset 0 0 0 1px var(--exp); }
+.retro-card.friction .cost { color: var(--med); font-weight: 600; }
+.retro-card.friction.problem .cost { color: var(--warn); }
+.retro-warn { color: var(--warn); background: var(--warn-bg); padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+#toolkit { display: none; padding: 8px 16px 32px; max-width: 980px; }
+.tk-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 4px 0 12px; }
+.tk-kpis .tile { padding: 10px 12px; }
+.tk-kpis .value { font-size: 26px; line-height: 1.1; }
+.tk-kpis .tile.warn { border-color: var(--med); background: var(--med-bg); }
+.tk-kpis .tile.warn .value { color: var(--med); }
+.tk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tk-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px 12px; margin-bottom: 12px; min-width: 0; }
+.tk-grid .tk-panel { margin-bottom: 0; }
+.tk-panel h3 { display: flex; gap: 10px; align-items: baseline; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+.tk-panel h3 .tk-note { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: normal; }
+.tk-legend { display: inline-flex; gap: 10px; text-transform: none; letter-spacing: 0; font-weight: normal; color: var(--text); }
+.tk-key::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; background: var(--c); vertical-align: -1px; }
+.tk-bars { display: grid; grid-template-columns: minmax(120px, 190px) 1fr 34px 44px; gap: 3px 8px; align-items: center; }
+.tk-bars .row { display: contents; }
+.tk-bars .name { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-bars .name:hover { color: var(--accent); }
+.tk-bars .track { height: 12px; display: flex; gap: 2px; }
+.tk-bars .track span { height: 100%; min-width: 3px; background: var(--c); }
+.tk-bars .track span:last-child { border-radius: 0 4px 4px 0; }
+.tk-bars .track.none { background: repeating-linear-gradient(90deg, var(--border) 0 4px, transparent 4px 8px); height: 2px; }
+.tk-bars .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.tk-bars .when { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tk-bars .idle { opacity: .45; }
+.tk-bars .name .chip { margin-left: 6px; }
+.tk-window { display: inline-flex; gap: 2px; text-transform: none; letter-spacing: 0; }
+.tk-window button { font-size: 11px; padding: 0 7px; }
+.tk-window button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.tk-panel h3 .tk-link { cursor: pointer; }
+.tk-panel h3 .tk-link:hover { color: var(--accent); }
+.tk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.tk-card { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 10px; white-space: nowrap; min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); cursor: pointer; }
+.tk-card:hover { border-color: var(--accent); }
+.tk-card.open { border: 2px solid var(--accent); padding: 5px 9px; }
+.tk-card.idle { border-style: dashed; color: var(--muted); }
+.tk-card > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.tk-card .side { flex-shrink: 0; display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.tk-card .calls { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--exp-bg); color: var(--exp); }
+.tk-flow { margin-top: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.tk-flow .chips { margin: 0 0 8px; align-items: center; }
+.tk-flow .chips .head-label { margin-right: 4px; }
+.tk-flow .chip { cursor: pointer; }
+.tk-tree, .tk-tree ul { list-style: none; margin: 0; padding: 0; }
+.tk-tree ul { margin-left: 10px; padding-left: 16px; border-left: 1.5px solid var(--border); }
+.tk-tree li { position: relative; padding: 3px 0; }
+.tk-tree ul > li::before { content: ""; position: absolute; left: -16px; top: 14px; width: 12px; border-top: 1.5px solid var(--border); }
+.tk-step { display: inline-flex; gap: 8px; align-items: baseline; padding: 2px 9px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel); cursor: pointer; }
+.tk-step:hover { border-color: var(--accent); }
+.tk-step.root { font-weight: 600; background: var(--exp-bg); border-color: transparent; }
+.tk-step .why { color: var(--muted); font-size: 11px; max-width: 520px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-step.repeat { opacity: .6; }
+.tk-hook.open { border: 2px solid var(--accent); padding: 4px 7px; }
+.tk-hook-detail { margin-top: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.tk-hook-detail .lead { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.tk-hook-detail .meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin-bottom: 8px; }
+.tk-hook-detail .meta span:nth-child(odd) { color: var(--muted); }
+.tk-hook-detail code, .tk-hook-detail pre { font: 11.5px/1.5 ui-monospace, Menlo, monospace; }
+.tk-doc { display: grid; gap: 8px; line-height: 1.55; max-width: 760px; }
+.tk-doc p { margin: 0; }
+.tk-doc table { border-collapse: collapse; font-size: 12px; }
+.tk-doc th, .tk-doc td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; vertical-align: top; }
+.tk-doc th { background: var(--panel); font-weight: 600; }
+.tk-hook-detail a { color: var(--accent); cursor: pointer; }
+.tk-also { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; }
+.tk-panel h3 .tk-act { margin-left: 8px; text-transform: none; letter-spacing: 0; font-size: 12px; padding: 1px 10px; }
+.tk-highlights { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.tk-highlight { background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--s1); border-radius: 6px; padding: 7px 10px; }
+.tk-highlight b { display: block; font-size: 12.5px; }
+.tk-highlight ul { margin: 3px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.tk-moveout-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; }
+.tk-moveout-head .head-label { margin-right: 2px; }
+.tk-moveout-head .chip { cursor: pointer; }
+.tk-moveout-head .chip.on { background: var(--accent); color: var(--accent-text); }
+.tk-moveout-head .tk-archive { margin-left: auto; }
+.tk-moveout { font-size: 12px; }
+.tk-moveout .row { display: grid; grid-template-columns: minmax(160px, 260px) 74px 1fr 18px; gap: 10px; align-items: center; padding: 4px 6px; border-top: 1px solid var(--border); cursor: pointer; border-radius: 4px; transition: opacity .12s; }
+.tk-moveout .row:hover { background: var(--panel); }
+.tk-moveout .row > * { min-width: 0; }
+.tk-moveout .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-moveout .why { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-moveout .chip { justify-self: start; }
+.tk-moveout .open { color: var(--muted); text-align: center; }
+.tk-moveout .open:hover { color: var(--accent); }
+.tk-moveout .row.struck { opacity: .35; }
+.tk-moveout .row.struck .title, .tk-moveout .row.struck .why { text-decoration: line-through; }
+.tk-hooks { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.tk-hooks .event { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.tk-hook { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; margin-bottom: 6px; cursor: pointer; }
+.tk-hook:hover { border-color: var(--accent); }
+.tk-hook.off { border: 1.5px solid var(--warn); }
+.tk-hook b { font-weight: 600; font-size: 12px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-error { color: var(--warn); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Work Hub</h1>
+  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-retro">Retro</button><button id="tab-toolkit">Toolkit</button></span>
+  <span id="pr-controls" style="display: contents">
+  <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
+  <button id="rerank" title="Ask Claude to rank again even when nothing changed">Re-rank</button>
+  <label title="Also list unmerged PRs you have reviewed"><input type="checkbox" id="include-reviewed"> Include PRs I reviewed</label>
+  <label>Copy as
+    <select id="command">
+      <option value="/pr-summary">/pr-summary</option>
+      <option value="/review-pr">/review-pr</option>
+      <option value="/system-design-review">/system-design-review</option>
+      <option value="/cross-agent-review">/cross-agent-review</option>
+    </select>
+  </label>
+  </span>
+  <span id="status"></span>
+</header>
+<div id="log"></div>
+<main id="list"><div class="empty">Loading…</div></main>
+<section id="projects"><div class="empty">Loading…</div></section>
+<section id="retro"><div class="empty">Loading…</div></section>
+<section id="toolkit"><div class="empty">Loading…</div></section>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = { result: null, job: { running: false }, done: {}, hidden: {} };
+let sessions = {};
+let pollTimer = null;
+
+function store(key, value) {
+  try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (e) { return null; }
+}
+
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-PR-Triage": "1" },
+    body: JSON.stringify(body || {}),
+  });
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 1600);
+}
+
+function ago(iso) {
+  if (!iso) return "never";
+  const min = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children.flat(Infinity)) if (c != null && c !== false) node.append(c);
+  return node;
+}
+
+const TURN = {
+  not_reviewed: ["Not reviewed", ""],
+  updated_since_review: ["Updated since your review", "medium"],
+  waiting_on_author: ["Waiting on author", ""],
+};
+
+function chips(pr) {
+  const out = [];
+  if (pr.area) out.push(el("span", { class: "chip area" }, pr.area));
+  if (pr.domain_fit) out.push(el("span", { class: `chip ${pr.domain_fit}` }, `fit: ${pr.domain_fit}`));
+  const [turnText, turnClass] = TURN[pr.turn] || [pr.turn, ""];
+  out.push(el("span", { class: `chip ${turnClass}` }, turnText));
+  if (pr.waiting_days >= 1) out.push(el("span", { class: `chip ${pr.waiting_days >= 7 ? "warn" : ""}` }, `waiting ${Math.floor(pr.waiting_days)}d`));
+  if (pr.blocks.length) out.push(el("span", { class: "chip medium", title: "Open PRs stacked above: #" + pr.blocks.join(", #") }, `blocks ${pr.blocks.length} PR${pr.blocks.length > 1 ? "s" : ""}`));
+  if (pr.stacked_on) out.push(el("span", { class: "chip", title: pr.stacked_on_title || "" }, `on #${pr.stacked_on}`));
+  out.push(el("span", { class: `chip ${pr.additions + pr.deletions <= 200 ? "high" : ""}` }, `+${pr.additions} −${pr.deletions} · ${pr.changed_files} files`));
+  if (pr.ci === "FAILURE" || pr.ci === "ERROR") out.push(el("span", { class: "chip warn" }, "CI failing"));
+  else if (pr.ci === "PENDING") out.push(el("span", { class: "chip" }, "CI pending"));
+  if (pr.is_draft) out.push(el("span", { class: "chip warn" }, "draft"));
+  if (pr.sources && !pr.sources.includes("assigned")) out.push(el("span", { class: "chip" }, "reviewed by you"));
+  return out;
+}
+
+// Inside the VS Code tab the page runs in an iframe; the tab forwards these
+// messages to the extension, which drives Claude Code. The tab announces
+// itself with a hello message, and the review buttons work only after it.
+const IN_VSCODE = window.parent !== window;
+let hostReady = false;
+// Features the extension announces in its hello; an older extension sends none.
+let hostFeatures = [];
+
+window.addEventListener("message", (event) => {
+  const data = event.data || {};
+  if (event.source !== window.parent || data.source !== "pr-triage-host" || data.type !== "hello") return;
+  hostReady = true;
+  hostFeatures = Array.isArray(data.features) ? data.features : [];
+  render();
+  loadSessions();
+  if (currentTab === "projects") renderProjects();
+});
+
+function sendToVSCode(message) {
+  window.parent.postMessage({ source: "pr-triage", ...message }, "*");
+}
+
+// Opens the Claude session that already ran `skill` on this PR, or a new one
+// with the skill filled in.
+// A session counts as running only after the user presses Enter in its tab, so a
+// second click before that would open a duplicate session. Each prompt opened
+// recently is remembered here; clicking it again asks first.
+const LAUNCH_PENDING_MS = 3 * 60 * 1000;
+const launchedAt = new Map();
+
+function launchPending(prompt) {
+  const t = launchedAt.get(prompt);
+  return t != null && Date.now() - t < LAUNCH_PENDING_MS;
+}
+
+function startSession(prompt) {
+  if (launchPending(prompt)) {
+    const secs = Math.round((Date.now() - launchedAt.get(prompt)) / 1000);
+    if (!confirm(`A Claude tab with this prompt opened ${secs}s ago. Press Enter there to start it.\n\nOpen another tab anyway?`)) return false;
+  }
+  launchedAt.set(prompt, Date.now());
+  sendToVSCode({ type: "startReview", prompt });
+  toast("Prompt filled in a new Claude tab — press Enter to start");
+  return true;
+}
+
+// The start button of a session not yet running: labeled "Opened" while a tab
+// it opened waits for Enter.
+function startButton(prompt, startLabel, attrs = {}) {
+  const pending = launchPending(prompt);
+  const button = el("button", {
+    class: "primary",
+    ...attrs,
+    ...(pending ? { class: "", title: "A Claude tab with this prompt is open; press Enter there to start it" } : {}),
+    onclick: () => { if (startSession(prompt)) { button.textContent = `${startLabel} — opened`; button.className = ""; } },
+  }, pending ? `${startLabel} — opened` : startLabel);
+  return button;
+}
+
+function sessionButton(pr, skill, startLabel, openLabel) {
+  if (!IN_VSCODE) return null;
+  if (!hostReady) {
+    return el("button", {
+      disabled: "", title: "This VS Code tab cannot reach Claude Code yet. Run \"Developer: Reload Window\".",
+    }, `${startLabel}: reload window`);
+  }
+  const session = (sessions[skill] || {})[String(pr.number)];
+  if (session) {
+    return el("button", {
+      class: "primary",
+      title: `Switch to Claude session ${session.session_id} (last active ${ago(new Date(session.mtime * 1000).toISOString())})`,
+      onclick: () => { sendToVSCode({ type: "openSession", sessionId: session.session_id }); toast("Opening the session…"); },
+    }, openLabel);
+  }
+  return startButton(`${pr.title}- #${pr.number} [pr-review:${pr.number}]\n/${skill}`, startLabel,
+    { class: "primary", title: `Open a new Claude session with /${skill} filled in; press Enter there to start` });
+}
+
+const APPROVAL = {
+  approved: ["Approved", "high"],
+  changes_requested: ["Changes requested", "warn"],
+  review_required: ["Review required", ""],
+  no_decision: ["No approval yet", ""],
+};
+
+function myChips(pr) {
+  const out = [];
+  const [approvalText, approvalClass] = APPROVAL[pr.approval] || [pr.approval, ""];
+  const who = [
+    pr.approved_by.length ? `Approved by ${pr.approved_by.join(", ")}` : "",
+    pr.changes_requested_by.length ? `Changes requested by ${pr.changes_requested_by.join(", ")}` : "",
+  ].filter(Boolean).join("\n");
+  out.push(el("span", { class: `chip ${approvalClass}`, title: who || "No approving or change-requesting review" },
+    pr.approved_by.length && pr.approval === "approved" ? `${approvalText} · ${pr.approved_by.join(", ")}` : approvalText));
+  if (pr.unresolved_threads) {
+    const text = pr.unanswered_threads
+      ? `${pr.unresolved_threads} unresolved · ${pr.unanswered_threads} need reply`
+      : `${pr.unresolved_threads} unresolved`;
+    out.push(el("span", { class: `chip ${pr.unanswered_threads ? "warn" : ""}`, title: "Unresolved review threads; need reply = the last comment is not yours" }, text));
+  }
+  if (pr.blocks.length) out.push(el("span", { class: "chip medium", title: "Open PRs stacked above: #" + pr.blocks.join(", #") }, `blocks ${pr.blocks.length} PR${pr.blocks.length > 1 ? "s" : ""}`));
+  if (pr.stacked_on) out.push(el("span", { class: "chip", title: pr.stacked_on_title || "" }, `on #${pr.stacked_on}`));
+  out.push(el("span", { class: "chip" }, `+${pr.additions} −${pr.deletions} · ${pr.changed_files} files`));
+  if (pr.ci === "FAILURE" || pr.ci === "ERROR") out.push(el("span", { class: "chip warn" }, "CI failing"));
+  else if (pr.ci === "PENDING") out.push(el("span", { class: "chip" }, "CI pending"));
+  if (pr.is_draft) out.push(el("span", { class: "chip warn" }, "draft"));
+  return out;
+}
+
+const MY_TURN = {
+  needs_response: "Needs your response",
+  waiting_on_reviewers: "Waiting on reviewers",
+  approved: "Approved, nothing to answer",
+};
+
+const AUTO_MERGE = {
+  pending: ["starting", ""],
+  enabling: ["starting", ""],
+  enabled: ["on", "high"],
+  updating: ["updating branch", "high"],
+  ci_running: ["CI running", "high"],
+  merging: ["merging", "high"],
+  merged: ["merged ✓", "high"],
+  waiting_for_parent: ["waiting for parent", ""],
+  conflict: ["conflict — needs you", "warn"],
+  rebase_failed: ["rebase failed — needs you", "warn"],
+  ci_failed: ["CI failed — needs you", "warn"],
+  blocked: ["blocked", "warn"],
+  unknown: ["checking", ""],
+};
+
+function autoMergeChip(pr, record) {
+  if (!record) return null;
+  let [text, cls] = AUTO_MERGE[record.status] || [record.status, ""];
+  if (record.status === "waiting_for_parent" && pr.stacked_on) text = `waiting for #${pr.stacked_on}`;
+  if (record.detail && !["waiting_for_parent", "unknown"].includes(record.status)) text += `: ${record.detail}`;
+  return el("span", { class: `chip ${cls}`, title: `Updated ${ago(record.updated_at || record.requested_at)}` }, `auto-merge · ${text}`);
+}
+
+async function setAutoMerge(pr, enabled) {
+  const res = await post("/api/auto-merge", { url: pr.url, enabled });
+  if (!res.ok) return toast(`Auto-merge failed: ${res.data.error || res.status}`);
+  state.auto_merge = res.data.auto_merge;
+  render();
+  toast(enabled ? `Auto-merge requested for #${pr.number}` : `Auto-merge cancelled for #${pr.number}`);
+}
+
+// Requested auto-merge last, drafts just before them. Before those, the most
+// progressed first: every review thread resolved, then an analysis session
+// started, then neither.
+// Ties go to the PR that blocks more open PRs stacked above it.
+function myProgressRank(pr) {
+  if ((state.auto_merge || {})[pr.url]) return 4;
+  if (pr.is_draft) return 3;
+  if (!pr.unresolved_threads) return 0;
+  if ((sessions["verify-reviewer-comments"] || {})[String(pr.number)]) return 1;
+  return 2;
+}
+
+function sortMyPrs(prs) {
+  return [...prs].sort((a, b) =>
+    myProgressRank(a) - myProgressRank(b) || b.blocks.length - a.blocks.length || a.number - b.number);
+}
+
+function myCard(pr) {
+  const open = () => post("/api/open", { url: pr.url });
+  const record = (state.auto_merge || {})[pr.url];
+  let autoMergeButton;
+  if (record) {
+    autoMergeButton = el("button", { onclick: () => setAutoMerge(pr, false), title: "Stop the watcher and disable auto-merge on GitHub" }, "Cancel auto-merge");
+  } else if (pr.is_draft) {
+    autoMergeButton = el("button", { class: "merge", disabled: "", title: "Mark the PR ready for review first" }, "Auto-merge");
+  } else if (pr.unresolved_threads) {
+    autoMergeButton = el("button", {
+      class: "merge", disabled: "",
+      title: `Resolve all review threads first (${pr.unresolved_threads} unresolved as of the last Refresh)`,
+    }, "Auto-merge");
+  } else {
+    autoMergeButton = el("button", {
+      class: "merge",
+      onclick: () => setAutoMerge(pr, true),
+      title: "Enable auto-merge once the base is main; keep the branch up to date; rebase a retargeted stacked PR when it conflicts",
+    }, "Auto-merge");
+  }
+  return el("div", { class: "pr" },
+    el("div", { class: `rank ${pr.my_turn}` }, pr.my_turn === "approved" ? "✓" : pr.my_turn === "needs_response" ? "!" : "·"),
+    el("div", {},
+      el("div", { class: "title-row" },
+        el("a", { class: "title", onclick: open, title: "Open on GitHub" }, pr.title),
+        el("span", { class: "num" }, `#${pr.number}`)),
+      el("div", { class: "chips" }, autoMergeChip(pr, record), myChips(pr)),
+      el("div", { class: "reason" }, `→ ${MY_TURN[pr.my_turn] || pr.my_turn}`),
+      el("div", { class: "actions" },
+        sessionButton(pr, "verify-reviewer-comments", "Analyze comments", "Open analysis"),
+        autoMergeButton,
+        el("button", { onclick: open }, "Open"),
+        el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
+}
+
+function isDone(pr) {
+  const mark = state.done[pr.url];
+  return !!mark && mark.head_oid === pr.head_oid;
+}
+
+async function setHidden(pr, hidden) {
+  const res = await post("/api/hide", { url: pr.url, number: pr.number, title: pr.title, hidden });
+  if (!res.ok) return toast("Hide failed");
+  state.hidden = res.data.hidden;
+  render();
+  toast(hidden ? `Hidden #${pr.number}` : `#${pr.number} comes back on the next Refresh`);
+}
+
+function card(pr, done, position) {
+  const open = () => post("/api/open", { url: pr.url });
+  const copy = async () => {
+    const text = `${$("command").value} ${pr.url}`;
+    const res = await post("/api/copy", { text });
+    toast(res.ok ? `Copied: ${text}` : "Copy failed");
+  };
+  const toggle = async () => {
+    const res = await post("/api/done", { url: pr.url, head_oid: pr.head_oid, done: !done });
+    if (res.ok) { state.done = res.data.done; render(); }
+  };
+  return el("div", { class: `pr ${done ? "done" : ""}` },
+    el("div", { class: "rank" }, done ? "✓" : String(position)),
+    el("div", {},
+      el("div", { class: "title-row" },
+        el("a", { class: "title", onclick: open, title: "Open on GitHub" }, pr.title),
+        el("span", { class: "num" }, `#${pr.number} · ${pr.author}`)),
+      el("div", { class: "chips" }, chips(pr)),
+      pr.summary ? el("div", { class: "summary" }, pr.summary) : null,
+      pr.reason ? el("div", { class: "reason" }, `→ ${pr.reason}`) : null,
+      el("div", { class: "actions" },
+        sessionButton(pr, "cross-agent-review", "Start review", "Open review"),
+        el("button", { onclick: open }, "Open"),
+        el("button", { onclick: copy, title: "Copy a Claude Code command for this PR" }, "Copy command"),
+        el("button", { onclick: toggle, title: "Hide until the author pushes again" }, done ? "Undo done" : "Done"),
+        el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
+}
+
+function hiddenSection() {
+  const entries = Object.entries(state.hidden || {});
+  if (!entries.length) return null;
+  return el("details", { class: "hidden-list" },
+    el("summary", {}, `Hidden (${entries.length})`),
+    entries.map(([url, info]) => el("div", { class: "hidden-row" },
+      el("span", {}, `#${info.number} ${info.title}`),
+      el("button", { onclick: () => setHidden({ url, number: info.number, title: info.title }, false) }, "Unhide"))));
+}
+
+// A section heading toggles its cards; the collapsed sections persist in this browser.
+function collapsedSections() {
+  try { return JSON.parse(store("pr-triage-collapsed") || "{}"); } catch (e) { return {}; }
+}
+
+function section(list, key, title, items, renderItem, emptyText) {
+  const collapsed = !!collapsedSections()[key];
+  list.append(el("h2", {
+    title: collapsed ? "Show this section" : "Collapse this section",
+    onclick: () => {
+      const next = collapsedSections();
+      if (collapsed) delete next[key]; else next[key] = true;
+      store("pr-triage-collapsed", JSON.stringify(next));
+      render();
+    },
+  }, el("span", { class: "caret" }, collapsed ? "▸" : "▾"), `${title} (${items.length})`));
+  if (collapsed) return;
+  if (!items.length && emptyText) list.append(el("div", { class: "empty" }, emptyText));
+  items.forEach((item, i) => list.append(renderItem(item, i)));
+}
+
+function render() {
+  const { result, job } = state;
+  const list = $("list");
+  list.replaceChildren();
+
+  $("refresh").disabled = job.running;
+  $("rerank").disabled = job.running || !result;
+  const parts = [];
+  if (job.running) parts.push("Refreshing…");
+  else if (result) {
+    parts.push(`Updated ${ago(result.generated_at)}`);
+    parts.push(result.ranked_by === "claude" ? "ranked by Claude" : "ranked by signals only");
+  }
+  $("status").textContent = parts.join(" · ");
+
+  const logEl = $("log");
+  const lines = job.running || job.error ? job.log : (result && result.ranking_error ? ["Claude ranking failed, showing signal order:", result.ranking_error] : []);
+  logEl.style.display = lines.length ? "block" : "none";
+  logEl.className = job.error || (!job.running && result && result.ranking_error) ? "error" : "";
+  logEl.textContent = lines.join("\n");
+
+  if (!result) {
+    list.append(el("div", { class: "empty" }, "No data yet. Press Refresh."));
+    return;
+  }
+  const items = result.items.filter((p) => !(state.hidden || {})[p.url]);
+  const active = items.filter((p) => !isDone(p) && p.turn !== "waiting_on_author");
+  const waiting = items.filter((p) => !isDone(p) && p.turn === "waiting_on_author");
+  const done = items.filter(isDone);
+  const mine = sortMyPrs((result.my_items || []).filter((p) => !(state.hidden || {})[p.url]));
+
+  if (mine.length) section(list, "mine", "My PRs", mine, (p) => myCard(p));
+  section(list, "review", "To review", active, (p, i) => card(p, false, i + 1), "Nothing waiting on you.");
+  if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, false, active.length + i + 1));
+  if (done.length) section(list, "done", "Done", done, (p) => card(p, true));
+  const hidden = hiddenSection();
+  if (hidden) list.append(hidden);
+}
+
+async function loadSessions() {
+  if (!hostReady) return;
+  try {
+    const res = await fetch("/api/review-sessions", { cache: "no-store" });
+    const next = (await res.json()).sessions || {};
+    if (JSON.stringify(next) !== JSON.stringify(sessions)) { sessions = next; render(); }
+  } catch (e) { /* keep the last known sessions */ }
+}
+
+async function load() {
+  const res = await fetch("/api/state", { cache: "no-store" });
+  const wasRunning = state.job.running;
+  state = await res.json();
+  if (wasRunning && !state.job.running) loadSessions();
+  if (state.result && !$("include-reviewed")._touched) {
+    $("include-reviewed").checked = state.result.sources.includes("reviewed");
+  }
+  render();
+  clearTimeout(pollTimer);
+  if (state.job.running) pollTimer = setTimeout(load, 1500);
+}
+
+async function refresh(forceRerank) {
+  const res = await post("/api/refresh", { includeReviewed: $("include-reviewed").checked, forceRerank });
+  if (!res.ok && res.status !== 409) toast("Refresh failed to start");
+  load();
+}
+
+$("refresh").addEventListener("click", () => refresh(false));
+$("rerank").addEventListener("click", () => refresh(true));
+$("include-reviewed").addEventListener("change", (e) => { e.target._touched = true; });
+const savedCommand = store("pr-triage-command");
+if (savedCommand) $("command").value = savedCommand;
+$("command").addEventListener("change", (e) => store("pr-triage-command", e.target.value));
+// Reload the state each minute so auto-merge chips follow the watcher.
+setInterval(() => { if (!state.job.running) load(); }, 60000);
+// A review started from this page gets its session id once its first prompt is
+// sent, so look again whenever the tab regains focus and every 20 s.
+setInterval(loadSessions, 20000);
+window.addEventListener("focus", loadSessions);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSessions(); });
+load().then(loadSessions);
+
+// ---------------------------------------------------------------- Projects tab
+
+let projectData = null;
+let showProjectForm = false;
+let selectedProject = store("pr-triage-project");
+let currentTab = store("pr-triage-tab") || "projects";
+
+function showTab(tab) {
+  currentTab = tab;
+  store("pr-triage-tab", tab);
+  $("tab-prs").classList.toggle("active", tab === "prs");
+  $("tab-projects").classList.toggle("active", tab === "projects");
+  $("tab-retro").classList.toggle("active", tab === "retro");
+  $("tab-toolkit").classList.toggle("active", tab === "toolkit");
+  $("pr-controls").style.display = tab === "prs" ? "contents" : "none";
+  $("list").style.display = tab === "prs" ? "" : "none";
+  $("log").style.visibility = tab === "prs" ? "" : "hidden";
+  $("projects").style.display = tab === "projects" ? "block" : "none";
+  $("retro").style.display = tab === "retro" ? "block" : "none";
+  $("toolkit").style.display = tab === "toolkit" ? "block" : "none";
+  if (tab === "projects") refreshProjects();
+  if (tab === "retro") loadRetro();
+  if (tab === "toolkit") loadToolkit();
+}
+
+// Items whose brief this page asked for; their session opens when the brief is written.
+const openWhenPrepared = new Set();
+let prepareTimer = null;
+
+function itemPrompt(projectId, item) {
+  return `[project:${projectId} item:${item.id}] ${item.label} ${item.title.replace(/\n/g, " ")}\nRead the brief: ${item.brief}\nRun every build and test through the build slot (its Builds And Tests section). When they pass, finish as its Finish section says: run cross-agent-review, keep the status file current, then commit, push, and open a draft PR without asking me; ask me only about design decisions.`;
+}
+
+function openItemSession(projectId, item) {
+  const prompt = itemPrompt(projectId, item);
+  if (IN_VSCODE && hostReady) {
+    startSession(prompt);
+  } else {
+    post("/api/copy", { text: prompt }).then(() => toast("Brief ready; prompt copied"));
+  }
+}
+
+async function prepareItem(projectId, item) {
+  const res = await post("/api/projects/prepare", { project: projectId, item: item.id });
+  if (!res.ok) return toast(`Prepare failed: ${res.data.error || res.status}`);
+  openWhenPrepared.add(`${projectId}:${item.id}`);
+  toast(`Preparing ${item.label}: worktree, branch, and brief…`);
+  loadProjects();
+}
+
+function afterPrepare() {
+  const jobs = projectData.prepare || {};
+  for (const qid of [...openWhenPrepared]) {
+    const job = jobs[qid];
+    if (!job || job.status === "running") continue;
+    openWhenPrepared.delete(qid);
+    const [projectId, itemId] = [qid.slice(0, qid.lastIndexOf(":")), qid.slice(qid.lastIndexOf(":") + 1)];
+    const item = ((projectData.tree.projects[projectId] || {}).items || []).find((i) => i.id === itemId);
+    if (job.status === "done" && item && item.brief_exists) openItemSession(projectId, item);
+    else toast(`Prepare failed for ${qid}: ${job.message.slice(0, 160)}`);
+  }
+  clearTimeout(prepareTimer);
+  if (Object.values(jobs).some((j) => j.status === "running")) prepareTimer = setTimeout(loadProjects, 4000);
+}
+
+// A full refresh also refetches every PR state from GitHub; a plain load may
+// reuse PR states up to 3 minutes old. Everything else is read from disk each time.
+const FULL_REFRESH_AFTER_MS = 10 * 60 * 1000;
+let lastFullRefresh = 0;
+let reloading = false;
+
+async function loadProjects(full = false) {
+  if (full) { reloading = true; if (projectData) renderProjects(); }
+  try {
+    const res = await fetch(`/api/projects${full ? "?refresh=1" : ""}`, { cache: "no-store" });
+    projectData = await res.json();
+    if (full && !projectData.error) lastFullRefresh = Date.now();
+  } catch (e) {
+    projectData = { error: String(e) };
+  }
+  reloading = false;
+  if (!projectData.error) afterPrepare();
+  renderProjects();
+}
+
+// After a sleep or a long time away, coming back triggers a full refresh.
+function refreshOnReturn() {
+  if (currentTab !== "projects") return;
+  refreshProjects();
+}
+
+// Show the page from cached PR states first; when a full refresh is due, run it
+// afterwards so the page never waits on GitHub.
+async function refreshProjects() {
+  await loadProjects(false);
+  if (Date.now() - lastFullRefresh > FULL_REFRESH_AFTER_MS && !reloading) loadProjects(true);
+}
+
+// A tagged prompt lets review_sessions.py find the session again.
+function projectSessionButton(session, startLabel, openLabel, prompt) {
+  if (!IN_VSCODE) return el("button", { onclick: () => post("/api/copy", { text: prompt }).then(() => toast("Prompt copied")) , title: prompt }, `Copy ${startLabel} prompt`);
+  if (!hostReady) return el("button", { disabled: "", title: "Run \"Developer: Reload Window\"." }, `${startLabel}: reload window`);
+  if (session) {
+    return el("button", {
+      class: "primary",
+      title: `Switch to Claude session ${session.session_id} (last active ${ago(new Date(session.mtime * 1000).toISOString())})`,
+      onclick: () => { sendToVSCode({ type: "openSession", sessionId: session.session_id }); toast("Opening the session…"); },
+    }, openLabel);
+  }
+  return startButton(prompt, startLabel, { title: `Open a new Claude session with this prompt filled in:\n${prompt}` });
+}
+
+// The design session runs the top-down-design skill; a project with no
+// invariants or decisions yet has not started it.
+function designSessionButton(p, slots) {
+  const started = p.design.invariants.length || p.design.nodes.length;
+  return projectSessionButton(slots.design, started ? "Design session" : "Start top-down design", "Open design session",
+    `/top-down-design ${p.id} [project:${p.id} design]`);
+}
+
+// The tree lists every project; the selected one opens its progress right
+// below its own row. Clicking the selected row again closes it.
+function projectTreeNodes(id, depth) {
+  const p = projectData.tree.projects[id];
+  const open = id === selectedProject;
+  const node = el("div", {
+    class: `proj-node ${open ? "selected" : ""}`,
+    style: `padding-left: ${6 + depth * 16}px`,
+    onclick: () => { selectProject(open ? "" : id); renderProjects(); },
+  }, el("span", {}, `${open ? "▾" : "▸"} ${p.title}`,
+      p.doc ? el("a", { class: "doc-link", title: p.doc, onclick: (e) => { e.stopPropagation(); openDoc(p.doc); } }, "Design doc ↗") : null),
+    el("span", {}, projectBadge(p), el("span", { class: "count" }, `${p.done}/${p.total} done`)));
+  const detail = open ? el("div", { class: "proj-detail", style: `margin-left: ${6 + depth * 16}px` }, projectDetail(p)) : null;
+  return [node, detail, ...p.children.flatMap((c) => projectTreeNodes(c, depth + 1))];
+}
+
+function selectProject(id) {
+  selectedProject = id;
+  store("pr-triage-project", id);
+}
+
+async function adoptSuggestion(s) {
+  const res = await post("/api/projects/adopt", { id: s.id });
+  if (!res.ok) return toast(`Add failed: ${res.data.error || res.status}`);
+  showProjectForm = false;
+  selectProject(res.data.id);
+  toast(`Added ${s.title}`);
+  loadProjects();
+}
+
+// The add-project panel: suggested drafts first, then a blank project.
+function projectForm(tree) {
+  const suggestions = tree.suggestions || [];
+  const id = el("input", { placeholder: "e.g. noc-routing-cleanup" });
+  const title = el("input", { placeholder: "Shown on the board" });
+  const doc = el("input", { placeholder: "Path under Notes/docs; optional" });
+  const parent = el("select", {}, el("option", { value: "" }, "(top level)"),
+    Object.values(tree.projects).map((p) => el("option", { value: p.id }, p.title)));
+  const submit = async () => {
+    const res = await post("/api/projects/create", { id: id.value, title: title.value, doc: doc.value, parent: parent.value });
+    if (!res.ok) return toast(`Create failed: ${res.data.error || res.status}`);
+    showProjectForm = false;
+    selectProject(res.data.id);
+    toast(`Created ${res.data.id}`);
+    loadProjects();
+  };
+  return el("div", { class: "proj-form" },
+    suggestions.length ? el("h4", {}, `Suggested projects (${suggestions.length})`) : null,
+    suggestions.map((s) => el("div", { class: "suggestion" },
+      el("div", {}, el("b", {}, s.title), s.items ? el("span", { class: "num" }, ` · ${s.items} items`) : null),
+      el("div", { class: "reason" }, s.error ? `File error: ${s.error}` : (s.reason || "")),
+      s.error ? null : el("button", { onclick: () => adoptSuggestion(s), title: "Move this draft into the project tree" }, "Add"))),
+    el("h4", {}, "New empty project"),
+    el("label", {}, "ID (lowercase letters, digits, and -)", id),
+    el("label", {}, "Title", title),
+    el("label", {}, "Design doc (linked, never edited)", doc),
+    el("label", {}, "Parent project", parent),
+    el("div", {}, el("button", { class: "primary", onclick: submit }, "Create"), " ",
+      el("button", { onclick: () => { showProjectForm = false; renderProjects(); } }, "Cancel")));
+}
+
+// Opens a design doc in a VS Code editor tab; outside VS Code, copies its path.
+function openDoc(file) {
+  if (IN_VSCODE && hostReady && hostFeatures.includes("openFile")) { sendToVSCode({ type: "openFile", path: file }); return; }
+  if (IN_VSCODE) { toast("The Work Hub extension is out of date: run \"Developer: Reload Window\""); return; }
+  post("/api/copy", { text: file }).then(() => toast("Path copied"));
+}
+
+// ---------------------------------------------------------------- progress board
+
+const CARD_W = 236, CARD_H = 108, COL_GAP = 72, ROW_GAP = 18, BAND_H = 24;
+let showDoneItems = store("work-hub-show-done") === "1";
+
+function cardClass(n) {
+  if (n.status === "todo" && itemSession(n)) return "progress";
+  if (n.ready) return "ready";
+  if (n.status === "done") return "done";
+  if (n.status === "closed") return "closed";
+  if (["review", "approved", "draft"].includes(n.status)) return "pr";
+  if (n.status === "wip") return "progress";
+  return "todo";
+}
+
+// Layered layout: a node's column is its longest dependency chain; the order
+// inside a column follows the average row of its neighbors. Nodes with a
+// `band` (decision levels) take the columns to the right of every lower band.
+function layoutBoard(nodes, edges) {
+  const preds = new Map(nodes.map((n) => [n.qid, []]));
+  const succs = new Map(nodes.map((n) => [n.qid, []]));
+  for (const e of edges) { preds.get(e.to).push(e.from); succs.get(e.from).push(e.to); }
+  const byQid = new Map(nodes.map((n) => [n.qid, n]));
+  const bandStart = new Map();
+  const rank = new Map();
+  const rankOf = (q) => {
+    if (!rank.has(q)) {
+      rank.set(q, 0);
+      const start = bandStart.get(byQid.get(q).band) || 0;
+      rank.set(q, Math.max(start, ...preds.get(q).map((p) => rankOf(p) + 1)));
+    }
+    return rank.get(q);
+  };
+  const bandIds = [...new Set(nodes.map((n) => n.band).filter((b) => b !== null && b !== undefined))].sort((a, b) => a - b);
+  let nextStart = 0;
+  for (const b of bandIds) {
+    bandStart.set(b, nextStart);
+    for (const n of nodes) if (n.band === b) rankOf(n.qid);
+    nextStart = Math.max(nextStart, ...nodes.filter((n) => n.band === b).map((n) => rank.get(n.qid) + 1));
+  }
+  nodes.forEach((n) => rankOf(n.qid));
+  const bands = bandIds.map((b) => {
+    const ranks = nodes.filter((n) => n.band === b).map((n) => rank.get(n.qid));
+    const label = nodes.find((n) => n.band === b).bandLabel || "";
+    return { label, x: Math.min(...ranks) * (CARD_W + COL_GAP), width: (Math.max(...ranks) - Math.min(...ranks) + 1) * (CARD_W + COL_GAP) - COL_GAP };
+  });
+  const cols = [];
+  for (const n of nodes) (cols[rank.get(n.qid)] ||= []).push(n);
+  cols.forEach((c) => c.sort((a, b) => (a.group || "").localeCompare(b.group || "") || a.label.localeCompare(b.label, undefined, { numeric: true })));
+  const row = new Map();
+  const index = () => cols.forEach((c) => c.forEach((n, i) => row.set(n.qid, i)));
+  index();
+  const mean = (qs) => qs.length ? qs.reduce((a, q) => a + row.get(q), 0) / qs.length : null;
+  for (let sweep = 0; sweep < 6; sweep++) {
+    const forward = sweep % 2 === 0;
+    const order = forward ? cols.slice(1) : cols.slice(0, -1).reverse();
+    for (const c of order) {
+      const key = new Map(c.map((n) => [n.qid, mean((forward ? preds : succs).get(n.qid)) ?? row.get(n.qid)]));
+      c.sort((a, b) => key.get(a.qid) - key.get(b.qid));
+      c.forEach((n, i) => row.set(n.qid, i));
+    }
+  }
+  const height = Math.max(...cols.map((c) => c.length)) * (CARD_H + ROW_GAP) - ROW_GAP;
+  const pos = new Map();
+  cols.forEach((c, ci) => {
+    const top = (height - (c.length * (CARD_H + ROW_GAP) - ROW_GAP)) / 2;
+    c.forEach((n, i) => pos.set(n.qid, { x: ci * (CARD_W + COL_GAP), y: top + i * (CARD_H + ROW_GAP) }));
+  });
+  return { pos, width: cols.length * (CARD_W + COL_GAP) - COL_GAP, height, bands };
+}
+
+// The button of an item: open its session, start it (preparing the brief
+// first when it has none), or show that the brief is being prepared.
+function itemAction(n) {
+  let action = null;
+  if (n.subproject) {
+    action = el("button", { onclick: () => { selectProject(n.subproject); renderProjects(); } }, "Open");
+  } else if (!n.external && n.status !== "done") {
+    const session = (((projectData.sessions || {})[n.project_id] || {}).items || {})[n.id];
+    const job = (projectData.prepare || {})[n.qid];
+    if (session || n.brief_exists) {
+      action = projectSessionButton(session, "Start", "Open", itemPrompt(n.project_id, n));
+    } else if (job && job.status === "running") {
+      action = el("button", { disabled: "", title: "Writing the brief and setting up the worktree" }, "Preparing…");
+    } else {
+      const failed = job && job.status === "failed";
+      action = el("button", {
+        title: failed ? `Last attempt failed: ${job.message}` : "Prepare the worktree, branch, and brief, then open a session",
+        onclick: () => prepareItem(n.project_id, n),
+      }, failed ? "Retry" : "Start");
+    }
+  }
+  return action;
+}
+
+function boardCard(n, project) {
+  const repo = project.repo;
+  const prs = el("span", { class: "prs" }, n.prs.filter((x) => `#${x}` !== n.label).map((x) =>
+    el("a", { class: "pr-num", title: "Open on GitHub", onclick: () => post("/api/open", { url: `https://github.com/${repo}/pull/${x}` }) }, `#${x}`)));
+  const action = itemAction(n);
+  const agentRun = n.prs.map((x) => (project.pr_reviews || {})[String(x)]).find(Boolean);
+  const session = n.external ? null : itemSession(n);
+  const statusText = session && n.status === "todo" ? "Started" : n.status_text;
+  const pillText = statusText + (agentRun ? (agentRun.state === "stalled" ? " · review stalled" : " · agents reviewing") : "");
+  const work = n.work;
+  const sessionState = itemSessionState(n);
+  const group = n.external ? `from ${n.project_title}` : n.group;
+  const tip = [`${n.label}: ${n.title.replace(/\n/g, " ")}`, `Status: ${n.status_text}`,
+    n.blockers.length && n.status === "todo" ? `Blocked by: ${n.blockers.join(", ")}` : "",
+    n.branch ? `Branch: ${n.branch}` : "", n.note || "",
+    work ? `Session: ${workText(work)}${work.step ? ` — ${work.step}` : ""}` : "",
+    ...(work ? work.questions.map((q) => `? ${q}`) : [])].filter(Boolean).join("\n");
+  return el("div", { class: `card ${cardClass(n)} ${n.optional ? "optional" : ""} ${n.external ? "external" : ""} ${n.group ? "grouped" : ""}`, title: tip, "data-qid": n.qid },
+    group ? el("div", { class: "group" }, group) : null,
+    el("div", { class: "head" }, el("b", {}, n.label + (n.optional ? " (optional)" : "")), prs),
+    el("div", { class: "ctitle" }, n.title.replace(/\n/g, " ")),
+    sessionState === "interrupted" ? el("div", { class: "work interrupted" }, "Session interrupted — open it and say continue")
+      : work ? el("div", { class: `work ${work.state} ${work.stale ? "stale" : ""}` }, workText(work) + (work.step ? ` · ${work.step}` : ""))
+      : session && n.status !== "done" ? el("div", { class: `work ${sessionState}` }, SESSION_TEXT[sessionState]) : null,
+    el("div", { class: "foot" }, el("span", { class: "pill" }, pillText), action));
+}
+
+// The PR session's own status file: what it is doing, and whether it waits for the user.
+function workText(work) {
+  const when = ago(new Date(work.updated * 1000).toISOString());
+  if (work.state === "invalid") return `status file unreadable: ${work.error}`;
+  const label = { implementing: "Implementing", reviewing: "Cross-agent review", needs_you: "Needs your answer",
+    submitting: "Opening the PR" }[work.state];
+  return work.stale ? `${label} — no update since ${when}` : label;
+}
+
+function renderBoard(project) {
+  const g = project.graph;
+  const hidden = (n) => !showDoneItems && n.status === "done";
+  const nodes = g.nodes.filter((n) => !hidden(n));
+  const ids = new Set(nodes.map((n) => n.qid));
+  const edges = g.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  const done = g.nodes.filter((n) => n.status === "done" && !n.external);
+
+  const summary = el("div", { class: "board-summary" },
+    done.length ? el("span", { class: "done-list" }, `✓ ${done.length} done: ${done.map((n) => n.label).join(", ")}`) : null,
+    g.cancelled.length ? el("span", {}, `Cancelled: ${g.cancelled.map((c) => c.label + (c.note ? ` (${c.note})` : "")).join(", ")}`) : null,
+    done.length ? el("button", { onclick: () => { showDoneItems = !showDoneItems; store("work-hub-show-done", showDoneItems ? "1" : "0"); renderProjects(); } },
+      showDoneItems ? "Hide done" : "Show done") : null);
+  if (!nodes.length) return el("div", {}, summary, el("div", { class: "empty" }, "Everything is done."));
+
+  const legend = el("div", { class: "board-legend" },
+    el("span", { class: "l-progress" }, "In progress"), el("span", { class: "l-pr" }, "PR open"), el("span", { class: "l-ready" }, "Ready"),
+    el("span", { class: "l-todo" }, "Waiting"), el("span", { class: "l-done" }, "Done"),
+    el("span", { class: "l-critical" }, "Longest remaining chain"), el("span", {}, "Dashed card = optional; dashed line = order only; hover a card to see its links"));
+  return el("div", {}, summary, drawBoard(nodes, edges, (n) => boardCard(n, project)), legend);
+}
+
+// Lays out cards in columns, draws the dependency curves behind them, and
+// highlights a card's links on hover.
+function drawBoard(nodes, edges, makeCard) {
+  const layout = layoutBoard(nodes, edges);
+  const { width, bands } = layout;
+  const top = bands.length ? BAND_H : 0;
+  const height = layout.height + top;
+  const pos = new Map([...layout.pos].map(([q, p]) => [q, { x: p.x, y: p.y + top }]));
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("width", width); svg.setAttribute("height", height);
+  const defs = document.createElementNS(NS, "defs");
+  for (const [id, color] of [["arrow", "var(--muted)"], ["arrow-critical", "var(--accent)"]]) {
+    const m = document.createElementNS(NS, "marker");
+    for (const [k, v] of Object.entries({ id, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" })) m.setAttribute(k, v);
+    const tip = document.createElementNS(NS, "path");
+    tip.setAttribute("d", "M0,0 L10,5 L0,10 z"); tip.setAttribute("style", `fill: ${color}`);
+    m.append(tip); defs.append(m);
+  }
+  svg.append(defs);
+  const edgeEls = [];
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    const x1 = a.x + CARD_W, y1 = a.y + CARD_H / 2, x2 = b.x - 2, y2 = b.y + CARD_H / 2;
+    const c = Math.max(28, (x2 - x1) / 2);
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`);
+    path.setAttribute("class", `edge ${e.kind === "after" ? "after" : ""} ${e.critical ? "critical" : ""}`);
+    path.setAttribute("marker-end", `url(#${e.critical ? "arrow-critical" : "arrow"})`);
+    svg.append(path);
+    edgeEls.push({ e, path });
+  }
+  const board = el("div", { class: "board", style: `width: ${width}px; height: ${height}px` });
+  board.append(svg);
+  for (const b of bands) board.append(el("div", { class: "band-label", style: `left: ${b.x}px; width: ${b.width}px` }, b.label));
+  for (const n of nodes) {
+    const p = pos.get(n.qid);
+    const card = makeCard(n);
+    card.setAttribute("style", `left: ${p.x}px; top: ${p.y}px; width: ${CARD_W}px; height: ${CARD_H}px`);
+    card.addEventListener("mouseenter", () => {
+      board.classList.add("focus");
+      card.classList.add("hl");
+      for (const { e, path } of edgeEls) {
+        if (e.from !== n.qid && e.to !== n.qid) continue;
+        path.classList.add("hl");
+        const other = board.querySelector(`[data-qid="${CSS.escape(e.from === n.qid ? e.to : e.from)}"]`);
+        if (other) other.classList.add("hl");
+      }
+    });
+    card.addEventListener("mouseleave", () => {
+      board.classList.remove("focus");
+      board.querySelectorAll(".hl").forEach((x) => x.classList.remove("hl"));
+    });
+    board.append(card);
+  }
+  return el("div", { class: "board-wrap" }, board);
+}
+
+// ---------------------------------------------------------------- design view
+
+function decisionCard(d) {
+  const cls = d.status === "decided" ? "done" : d.status === "proposed" || d.status === "reopened" ? "progress"
+    : d.status === "superseded" ? "todo superseded" : d.ready ? "ready" : "todo";
+  const pill = d.status === "decided" ? "Decided" : d.status === "proposed" ? "Needs your decision"
+    : d.status === "reopened" ? "Reopened" : d.status === "superseded" ? "Superseded" : d.ready ? "Ready to decide" : "Open";
+  const tip = [`${d.id}: ${d.question}`, d.choice ? `Choice: ${d.choice}` : "",
+    d.serves.length ? `Serves: ${d.serves.join(", ")}` : "", d.note || "",
+    ...d.warnings.map((w) => `⚠ ${w}`)].filter(Boolean).join("\n");
+  return el("div", { class: `card decision ${cls} ${d.group ? "grouped" : ""}`, title: tip, "data-qid": d.qid },
+    d.level ? el("div", { class: "group" }, d.level + (d.serves.length ? ` · ${d.serves.join(", ")}` : "")) : null,
+    el("div", { class: "head" }, el("b", {}, d.label), el("span", { class: "prs" }, d.date || "")),
+    el("div", { class: "ctitle" }, d.question),
+    d.choice ? el("div", { class: "choice" }, `→ ${d.choice}`) : null,
+    d.warnings.length ? el("div", { class: "dwarn" }, d.warnings.map((w) => el("div", {}, `⚠ ${w}`))) : null,
+    el("div", { class: "foot" }, el("span", { class: "pill" }, pill),
+      d.learn.map((path) => el("a", { class: "learn", title: path, onclick: (e) => { e.stopPropagation(); openDoc(path); } },
+        `📖 ${path.split("/").pop().replace(/\.md$/, "")}`))));
+}
+
+// A finished design review asks the user to read its report until they mark it read.
+function unreadReport(run) {
+  return run.state === "finished" && !(projectData.read_runs || []).includes(run.report);
+}
+
+async function markRunRead(run, read) {
+  const res = await post("/api/runs/read", { report: run.report, read });
+  if (!res.ok) return toast(`Mark read failed: ${res.data.error || res.status}`);
+  projectData.read_runs = res.data.read_runs;
+  renderProjects();
+}
+
+function runLine(run) {
+  const name = run.path.split("/").pop();
+  const when = ago(new Date(run.updated * 1000).toISOString());
+  if (run.state === "running") return el("div", { class: "run running" }, `● Review running: ${run.step} (${name}, updated ${when})`);
+  if (run.state === "stalled") return el("div", { class: "run stalled", title: run.path }, `■ Review stalled at ${run.step}: no update since ${when} (${run.path})`);
+  const read = !unreadReport(run);
+  return el("div", { class: "run finished" }, `✓ Review finished ${when} (${name}) `,
+    el("a", { onclick: () => openDoc(run.report), title: run.report }, "Open report"), " · ",
+    el("a", { onclick: () => markRunRead(run, !read) }, read ? "Mark unread" : "Mark read"));
+}
+
+function renderDesign(project) {
+  const d = project.design;
+  const stages = el("div", { class: "stages" }, d.stages.map((st, i) => [
+    i ? el("span", { class: "stage-arrow" }, "→") : null,
+    el("span", { class: `stage ${st.state}`, title: st.detail }, el("b", {}, st.name), el("span", {}, st.detail)),
+  ]));
+  const runs = d.runs.length ? el("div", { class: "runs" }, d.runs.map(runLine)) : null;
+  const invariants = d.invariants.length ? el("div", { class: "invariants" }, el("b", {}, "Invariants"),
+    d.invariants.map((i) => el("div", {}, el("b", {}, i.id), ` ${i.text}`))) : null;
+  const warnings = d.warnings.length ? el("div", { class: "dwarn" }, d.warnings.map((w) => el("div", {}, `⚠ ${w}`))) : null;
+  const steps = el("div", { class: "stages" }, d.steps.map((st, i) => [
+    i ? el("span", { class: "stage-arrow" }, "→") : null,
+    el("span", { class: `stage ${st.state}`, title: st.detail }, el("b", {}, st.name), el("span", {}, st.detail)),
+  ]));
+  const courses = d.courses.length ? el("div", { class: "courses" }, el("b", {}, "Courses"),
+    d.courses.map((c) => el("div", { class: "course" },
+      el("a", { title: c.dir, onclick: () => openDoc(c.session || c.dir) }, c.slug),
+      c.chapters.map((ch) => el("a", { class: "chapter", title: ch.path, onclick: () => openDoc(ch.path) }, ch.name))))) : null;
+  const nodes = d.nodes.map((n) => ({ ...n, bandLabel: n.level ? n.group : "" }));
+  const board = d.nodes.length
+    ? drawBoard(nodes, d.edges, decisionCard)
+    : el("div", { class: "empty" }, "No decisions recorded yet. The design session records them in the project YAML.");
+  const legend = d.nodes.length ? el("div", { class: "board-legend" },
+    el("span", { class: "l-progress" }, "Needs your decision"), el("span", { class: "l-ready" }, "Ready to decide"),
+    el("span", { class: "l-todo" }, "Open"), el("span", { class: "l-done" }, "Decided"),
+    el("span", {}, "An arrow points from a decision to the decisions built on it")) : null;
+  return el("div", {}, stages, steps, runs, invariants, courses, warnings, board, legend);
+}
+
+// ---------------------------------------------------------------- what needs the user
+
+// An item someone already started has a PR session or a status file; "ready
+// to start" no longer needs the user, the session's own status does.
+function itemSession(n) {
+  return (((projectData.sessions || {})[n.project_id] || {}).items || {})[n.id] || null;
+}
+
+function itemStarted(n) {
+  return Boolean(n.work || itemSession(n));
+}
+
+const SESSION_TEXT = { running: "Session running", waiting: "Session waiting for you", interrupted: "Session interrupted", closed: "Session closed" };
+
+// A session whose process is gone counts as interrupted while its status file
+// still says it is implementing or reviewing (projects.py item_session_state).
+function itemSessionState(n) {
+  const session = itemSession(n);
+  if (!session) return null;
+  if (session.state === "closed" && n.work && ["implementing", "reviewing", "submitting"].includes(n.work.state)) return "interrupted";
+  return session.state;
+}
+
+function ownNodes(p) {
+  return p.graph.nodes.filter((n) => n.project_id === p.id && !n.external);
+}
+
+// The single most urgent state of a project, for the badge on its row.
+function projectBadge(p) {
+  const d = p.design;
+  const run = d.runs[0];
+  const ready = ownNodes(p).filter((n) => n.ready && !itemStarted(n));
+  let text = null, cls = "";
+  const waiting = ownNodes(p).filter((n) => itemSessionState(n) === "interrupted" || n.work && ["needs_you", "invalid"].includes(n.work.state));
+  if (d.proposed.length) { text = `Needs your decision (${d.proposed.length})`; cls = "warn"; }
+  else if (waiting.length) { text = `PR session waits for you: ${waiting.map((n) => n.label).join(", ")}`; cls = "warn"; }
+  else if (run && unreadReport(run)) { text = "Review finished — read the report"; cls = "medium"; }
+  else if (run && run.state === "running") { text = `Review running: ${run.step}`; cls = "info"; }
+  else if (run && run.state === "stalled") { text = "Review stalled"; cls = "warn"; }
+  else if (ready.length) { text = `Ready to start: ${ready.map((n) => n.label).join(", ")}`; cls = "ready"; }
+  else if (p.total && p.done === p.total) { text = "Done"; cls = "high"; }
+  else if (p.items.some((it) => ["review", "approved", "draft", "wip"].includes(it.status))) { text = "In progress"; cls = "medium"; }
+  return text ? el("span", { class: `chip badge ${cls}` }, text) : null;
+}
+
+// The machine's build slots (build_slot.py): who builds now, and who waits.
+function buildSlotsLine() {
+  const b = projectData.build_slots;
+  const awake = projectData.keep_awake;
+  const busy = b && (b.holders.length || b.waiting.length);
+  if (!busy && !(awake && awake.active)) return null;
+  const min = (t) => `${Math.floor((Date.now() / 1000 - t) / 60)} min`;
+  return el("div", { class: "build-slots" },
+    busy ? [el("b", {}, "Build: "),
+      b.holders.map((h) => el("span", { title: `${h.command}\n${h.cwd}` }, `${h.label} running ${min(h.since)} `)),
+      b.waiting.length ? el("span", {}, `· waiting: ${b.waiting.map((w) => `${w.label} (${min(w.since)})`).join(", ")} `) : null] : null,
+    awake && awake.active ? el("span", { title: awake.reasons.join("\n") }, `${busy ? "· " : ""}☕ Mac kept awake while agents work`) : null);
+}
+
+function needsYou() {
+  const rows = [];
+  const projects = Object.values(projectData.tree.projects);
+  const verify = sessions["verify-reviewer-comments"] || {};
+  for (const p of projects) {
+    const slots = (projectData.sessions || {})[p.id] || {};
+    for (const id of p.design.proposed) {
+      const d = p.design.nodes.find((n) => n.id === id);
+      rows.push([`${p.title} · ${id} needs your decision: ${d.question}`,
+        p.doc ? el("button", { onclick: () => openDoc(p.doc) }, "Design doc") : null,
+        designSessionButton(p, slots)]);
+    }
+    for (const run of p.design.runs) {
+      if (unreadReport(run)) rows.push([`${p.title} · design review finished`, el("button", { onclick: () => openDoc(run.report) }, "Open report"),
+        el("button", { onclick: () => markRunRead(run, true), title: "Remove this from Needs you" }, "Mark read")]);
+      if (run.state === "stalled") rows.push([`${p.title} · design review stalled at ${run.step} since ${ago(new Date(run.updated * 1000).toISOString())}: ${run.path}`]);
+    }
+    for (const role of ["design", "manager"]) {
+      if (slots[role] && slots[role].state === "interrupted") rows.push([`${p.title} · the ${role} session was interrupted — open it and say continue`,
+        projectSessionButton(slots[role], "Open", `Open ${role} session`, "")]);
+    }
+    for (const n of ownNodes(p)) {
+      if (itemSessionState(n) === "interrupted") rows.push([`${p.title} · ${n.label} session was interrupted — open it and say continue`, itemAction(n)]);
+      if (itemSessionState(n) === "waiting" && !n.work && !n.prs.length) rows.push([`${p.title} · ${n.label} session is waiting for your reply (no status file)`, itemAction(n)]);
+      if (n.ready && !itemStarted(n)) rows.push([`${p.title} · ${n.label} is ready to start: ${n.title.replace(/\n/g, " ")}`, itemAction(n)]);
+      const work = n.work;
+      if (work && work.state === "needs_you") {
+        const questions = work.questions.length ? work.questions : ["(the session did not write the question)"];
+        for (const q of questions) rows.push([`${p.title} · ${n.label} asks: ${q}`, itemAction(n)]);
+      }
+      if (work && (work.state === "invalid" || work.stale)) rows.push([`${p.title} · ${n.label}: ${workText(work)}`, itemAction(n)]);
+      for (const x of n.prs) {
+        const mine = (projectData.my_prs || {})[String(x)];
+        if (!mine || !mine.unanswered_threads) continue;
+        const session = verify[String(x)];
+        rows.push([`${p.title} · PR #${x} has ${mine.unanswered_threads} review comment(s) to answer`,
+          projectSessionButton(session, "Analyze comments", "Open analysis", `${mine.title}- #${x} [pr-review:${x}]\n/verify-reviewer-comments`)]);
+      }
+    }
+  }
+  const r = projectData.retro;
+  if (r && !r.error) {
+    const openRetro = el("button", { onclick: () => showTab("retro") }, "Open Retro");
+    if (r.remind) rows.push([`Weekly retro ${r.week} has not started`, openRetro]);
+    if (r.stage === "needs_you") {
+      const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.chosen ? 1 : 0);
+      rows.push([`Weekly retro ${r.week} needs ${n} decision(s)`, openRetro]);
+    }
+    if (r.stage === "applying") {
+      const msg = { waiting: "the apply session waits for you", interrupted: "the apply session stopped; open it to continue" }[r.apply_state]
+        || (r.apply_state ? null : "ready to apply");
+      if (msg) rows.push([`Weekly retro ${r.week}: ${msg}`, openRetro]);
+    }
+    if (r.stage === "failed") rows.push([`Weekly retro ${r.week}: the draft failed`, openRetro]);
+    const cli = r.claude_cli;
+    if (cli && cli.outdated) rows.push([`Claude CLI ${cli.installed} is behind ${cli.latest}; Work Hub runs it in the background`, cliUpdateButton(cli, loadProjects)]);
+  }
+  return el("div", { class: rows.length ? "needs-you pending" : "needs-you" },
+    el("h4", {}, rows.length ? `Needs you (${rows.length})` : "Needs you"),
+    rows.length ? rows.map(([text, ...actions]) => el("div", { class: "need" }, el("span", {}, text), el("span", { class: "need-actions" }, actions)))
+      : el("div", { class: "empty-small" }, "Nothing needs you right now."));
+}
+
+// ---------------------------------------------------------------- project detail
+
+function projectView(p) {
+  const saved = store(`work-hub-view-${p.id}`);
+  if (saved === "design" || saved === "implementation") return saved;
+  const pending = p.design.nodes.some((d) => d.status === "open" || d.status === "proposed" || d.status === "reopened");
+  return pending || !p.items.length ? "design" : "implementation";
+}
+
+function projectDetail(project) {
+  const slots = (projectData.sessions || {})[project.id] || {};
+  const docName = project.doc ? project.doc.split("/").pop() : "";
+  const view = projectView(project);
+  const setView = (v) => { store(`work-hub-view-${project.id}`, v); renderProjects(); };
+  return [
+    el("div", { class: "proj-head" },
+      el("span", { class: "tabs" },
+        el("button", { class: view === "design" ? "active" : "", onclick: () => setView("design") }, "Design"),
+        el("button", { class: view === "implementation" ? "active" : "", onclick: () => setView("implementation") }, "Implementation")),
+      el("span", { class: "head-gap" }),
+      el("span", { class: "head-label" }, "Sessions"),
+      projectSessionButton(slots.manager, "Ask manager", "Ask manager",
+        `/project-manager ${project.id} [project:${project.id} manager]`),
+      designSessionButton(project, slots)),
+    view === "design" ? renderDesign(project) : renderBoard(project),
+    el("div", { class: "proj-path" },
+      project.path,
+      docName ? [" · design doc: ", el("a", { onclick: () => openDoc(project.doc), title: project.doc }, docName)] : null,
+      project.worktree ? ` · worktree: ${project.worktree}` : null),
+  ];
+}
+
+function renderProjects() {
+  const root = $("projects");
+  root.replaceChildren();
+  if (!projectData) return root.append(el("div", { class: "empty" }, "Loading…"));
+  if (projectData.error) {
+    const hint = projectData.error === "not found" ? " (the server runs old code: run Work Hub: Restart Server)" : "";
+    return root.append(el("div", { class: "empty" }, `Could not load projects: ${projectData.error}${hint}`));
+  }
+  const { tree } = projectData;
+  // Never chosen: open the first project. "" means the user closed every project.
+  if (selectedProject == null) selectedProject = tree.roots[0];
+  if (selectedProject && !tree.projects[selectedProject]) selectProject("");
+  const stale = Date.now() - lastFullRefresh > FULL_REFRESH_AFTER_MS;
+  root.append(el("div", {},
+    el("div", { class: "proj-toolbar" },
+      el("button", { onclick: () => { showProjectForm = !showProjectForm; renderProjects(); } }, showProjectForm ? "Close" : "+ New project"),
+      el("button", reloading ? { disabled: "" } : { onclick: () => loadProjects(true), title: "Refetch every PR state from GitHub and rescan sessions and reviews" },
+        reloading ? "Reloading…" : "Reload"),
+      el("span", { class: `updated ${stale ? "stale" : ""}`, title: stale ? "PR states may be out of date; press Reload" : "" },
+        lastFullRefresh ? `Updated ${ago(new Date(lastFullRefresh).toISOString())}` : "Not fully refreshed yet")),
+    showProjectForm ? projectForm(tree) : null,
+    buildSlotsLine(),
+    needsYou(),
+    tree.roots.length ? tree.roots.flatMap((r) => projectTreeNodes(r, 0)) : el("div", { class: "empty" }, "No projects yet.")));
+}
+
+
+// ---------------------------------------------------------------- Retro tab
+
+let retroData = null;
+let retroWeek = "";
+let retroTimer = null;
+
+async function loadRetro() {
+  try {
+    const res = await fetch(`/api/retro${retroWeek ? `?week=${encodeURIComponent(retroWeek)}` : ""}`, { cache: "no-store" });
+    retroData = await res.json();
+  } catch (e) {
+    retroData = { error: String(e) };
+  }
+  renderRetro();
+}
+
+async function retroPost(path, body) {
+  const res = await post(path, { week: retroData.shown.week, ...body });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); return false; }
+  retroData = res.data;
+  renderRetro();
+  return true;
+}
+
+const decideRetro = (kind, id, value) => retroPost("/api/retro/decide", { kind, id, value });
+
+const STAGE = {
+  not_started: ["Not started", ""], running: ["Collecting and drafting…", "medium"], failed: ["Draft failed", "warn"],
+  needs_you: ["Needs your decisions", "medium"], applying: ["Apply and close", "medium"], closed: ["Closed", "high"],
+};
+
+function localTime(iso) {
+  return new Date(iso).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+// Buttons that set one value; pressing the active one clears it.
+function choiceButtons(options, current, onPick, disabled) {
+  return el("span", { class: "choice" }, options.map(([value, label, title]) => el("button", {
+    class: current === value ? "active" : "", title: title || "",
+    ...(disabled ? { disabled: "" } : {}),
+    onclick: () => onPick(current === value ? null : value),
+  }, label)));
+}
+
+function landingChip(x) {
+  return el("span", { class: "chip area", title: x.target || "" }, x.target ? `${x.landing}: ${x.target}` : x.landing);
+}
+
+function retroSessionButton(role, startLabel, openLabel) {
+  const s = retroData.shown;
+  const session = ((retroData.sessions || {})[s.week] || {})[role];
+  return projectSessionButton(session, startLabel, openLabel, `/weekly-retro ${role} ${s.dir} [retro:${s.week} ${role}]`);
+}
+
+// The week's metrics in three groups of tiles; the rest fold under "More".
+// dir: 1 when higher is better, -1 when lower is better, 0 when neither.
+const METRIC_GROUPS = [
+  ["Output", [["prs_merged", "PRs merged", "", 1, "Your PRs merged in the period"],
+              ["prs_opened", "PRs opened", "", 0, "Your PRs opened in the period"]]],
+  ["Waiting", [["cycle_days_median", "PR cycle", " d", -1, "Days from opening a PR to merging it, median"],
+               ["first_review_hours_median", "To first review", " h", -1, "Hours from opening a PR to its first review, median"]]],
+  ["Effort", [["claude_active_hours", "Claude active", " h", 0, "Active hours across Claude sessions"],
+              ["reviews_given", "Reviews given", "", 0, "Reviews you gave on others' PRs"]]],
+];
+const METRIC_MORE = [
+  ["planned_share", "", "% of merged PRs in a project"], ["merged_lines_median", "", " lines per merged PR"],
+  ["reviews_per_merged_pr", "", " reviews per merged PR"], ["active_branches", "", " active branches"],
+  ["claude_sessions", "", " Claude sessions"], ["codex_sessions", "", " Codex sessions"],
+];
+
+function metricValue(key, v, unit) {
+  if (key === "planned_share") return `${Math.round(v * 100)}${unit}`;
+  return `${Number.isInteger(v) ? v : Math.round(v * 10) / 10}${unit}`;
+}
+
+function metricsTable() {
+  const hist = retroData.history;
+  const shown = retroData.shown.week;
+  const i = hist.findIndex((h) => h.week === shown);
+  if (i < 0) return null;
+  const now = hist[i].metrics;
+  const prev = i > 0 ? hist[i - 1].metrics : {};
+  const trend = (key) => hist.slice(Math.max(0, i - 5), i + 1).map((h) => `${h.week.slice(5)} ${h.metrics[key] ?? "–"}`).join(" · ");
+  const tile = ([key, label, unit, dir, about]) => {
+    const v = now[key];
+    if (v == null) return null;
+    const d = prev[key] != null ? v - prev[key] : 0;
+    const cls = !d || !dir ? "" : d * dir > 0 ? "better" : "worse";
+    const delta = d ? `${d > 0 ? "▲" : "▼"}${metricValue(key, Math.abs(d), "")}` : "";
+    return el("div", { class: "tile", title: `${about}\n${trend(key)}` },
+      el("div", { class: "value" }, metricValue(key, v, unit)),
+      el("div", { class: "label" }, label),
+      delta ? el("div", { class: `delta ${cls}` }, delta) : null);
+  };
+  const more = METRIC_MORE.filter(([k]) => now[k] != null)
+    .map(([k, pre, unit]) => `${pre}${pre ? " " : ""}${metricValue(k, now[k], unit)}`);
+  return el("div", { class: "metric-panel" },
+    el("div", { class: "metric-groups" }, METRIC_GROUPS.map(([name, items]) =>
+      el("div", { class: "metric-group" }, el("h4", {}, name), el("div", { class: "tiles" }, items.map(tile))))),
+    more.length ? el("details", { class: "metric-more" }, el("summary", {}, "More"), el("div", { class: "detail" }, more.join(" · "))) : null);
+}
+
+// Updates the `claude` CLI that Work Hub runs; disabled, with the reason, whenever an update cannot run.
+function cliUpdateButton(cli, reload) {
+  if (cli.running) return el("button", { disabled: "" }, "Updating…");
+  const attrs = cli.can_update
+    ? { class: "primary", title: `Run ${cli.path} update`, onclick: async () => {
+        const res = await post("/api/claude-cli/update", {});
+        toast(res.ok ? "Updating the Claude CLI…" : res.data.error || "Update failed to start");
+        reload();
+        const poll = setInterval(async () => {
+          const st = await (await fetch("/api/retro", { cache: "no-store" })).json().catch(() => ({}));
+          const c = st.claude_cli;
+          if (!c || c.running) return;
+          clearInterval(poll);
+          toast(c.last && c.last.ok ? `Claude CLI is now ${c.installed}` : "Claude CLI update failed; see the Retro tab");
+          reload();
+        }, 3000);
+      } }
+    : { disabled: "", title: `Cannot update: ${cli.blockers.join("; ")}` };
+  return el("button", attrs, "Update CLI");
+}
+
+function cliLine(cli) {
+  if (!cli) return null;
+  const failed = cli.last && !cli.last.ok;
+  return el("div", { class: "updated" },
+    "Claude CLI ", cli.installed || "not found",
+    cli.outdated ? ` → ${cli.latest} available ` : " · up to date ",
+    cli.outdated || cli.running ? cliUpdateButton(cli, loadRetro) : null,
+    !cli.can_update && cli.outdated && !cli.running ? el("span", {}, ` (waits for: ${cli.blockers.join("; ")})`) : null,
+    failed ? el("div", { class: "retro-warn", title: cli.last.output }, `Last update failed: ${cli.last.output.slice(-200)}`) : null);
+}
+
+function renderRetroToolbar(s) {
+  const weeks = [...new Set([...retroData.weeks, retroData.current.week])].sort().reverse();
+  const [stageText, stageClass] = STAGE[s.stage] || [s.stage, ""];
+  const facts = s.facts;
+  return el("div", { class: "retro-toolbar" },
+    el("select", { onchange: (e) => { retroWeek = e.target.value === retroData.current.week ? "" : e.target.value; loadRetro(); } },
+      weeks.map((w) => { const o = el("option", { value: w }, w === retroData.current.week ? `${w} (current)` : w); if (w === s.week) o.selected = true; return o; })),
+    el("span", { class: `chip ${stageClass}` }, stageText),
+    facts ? el("span", { class: "updated" }, `${localTime(facts.start)} → ${localTime(facts.end)}`) : null,
+    el("span", { class: "head-gap" }),
+    s.stage === "not_started" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", {}) .then((ok) => ok && toast("Collecting facts, then drafting (a few minutes)")) ,
+      title: "Collect this period's PRs, branches, sessions, and projects, then let Claude draft frictions and experiments" }, "Start retro") : null,
+    s.stage === "failed" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", { redraft: true }) }, "Retry") : null,
+    ["needs_you", "applying"].includes(s.stage) ? [
+      retroSessionButton("discuss", "Discuss", "Open discussion"),
+      el("button", { title: "Collect again and write a new draft; clears every choice except the note",
+        onclick: () => { if (confirm("Re-draft clears your choices on this draft (the note stays). Continue?")) retroPost("/api/retro/start", { redraft: true }); } }, "Re-draft"),
+    ] : null,
+    s.retro_md ? el("button", { onclick: () => openDoc(s.retro_md) }, "Open retro.md") : null,
+    el("button", { onclick: loadRetro, title: "Reload" }, "↻"));
+}
+
+function renderPrevious(s, closed) {
+  const verdicts = s.decisions.previous || {};
+  const list = s.draft.previous_experiments;
+  return el("div", { class: "retro-step" },
+    el("h3", {}, "A. Last week's experiments", el("span", { class: "who" }, "— you: keep, adjust, or drop each")),
+    list.length ? list.map((e) => el("div", { class: "retro-card", title: refsTitle(e.refs) },
+      el("div", { class: "title-row" }, el("b", {}, e.change), landingChip(e),
+        el("span", { class: `chip ${e.suggestion === "keep" ? "high" : e.suggestion === "drop" ? "warn" : "medium"}` }, `suggests ${e.suggestion}`)),
+      el("div", { class: "detail" }, `Measure: ${e.measure}`),
+      el("div", {}, `Evidence: ${e.evidence}`),
+      e.reason ? el("div", { class: "detail" }, e.reason) : null,
+      choiceButtons([["keep", "Keep", "Keep the change and stop tracking it"], ["adjust", "Adjust", "Change it in the apply session and check it again next week"],
+        ["drop", "Drop", "Revert it in the apply session"]], verdicts[e.id], (v) => decideRetro("previous", e.id, v), closed)))
+      : el("div", { class: "empty-small" }, "No experiments to check from last week."));
+}
+
+function renderFrictions(s, closed) {
+  const marks = s.decisions.frictions || {};
+  const note = el("textarea", { placeholder: "What the data cannot see about your development or agent workflow this week (optional)", ...(closed ? { disabled: "" } : {}) });
+  note.value = s.decisions.note || "";
+  note.addEventListener("change", () => decideRetro("note", "", note.value).then((ok) => ok && toast("Note saved")));
+  return el("div", { class: "retro-step" },
+    el("h3", {}, "B. Frictions", el("span", { class: "who" }, "— you: confirm which are real")),
+    s.draft.frictions.map((f) => el("div", { class: `retro-card friction ${marks[f.id] || ""}`, title: refsTitle(f.refs) },
+      el("div", { class: "title-row" }, el("b", {}, `${f.id}. ${f.title}`)),
+      el("div", {}, f.evidence),
+      f.cost ? el("div", {}, el("span", { class: "cost" }, "Cost: "), f.cost) : null,
+      choiceButtons([["problem", "Problem"], ["not", "Not a problem"], ["known", "Known, accepted"]], marks[f.id],
+        (v) => decideRetro("friction", f.id, v), closed))),
+    note);
+}
+
+function renderCandidates(s, closed) {
+  const chosen = Object.fromEntries((s.decisions.chosen || []).map((c) => [c.id, c]));
+  const full = Object.keys(chosen).length >= 2;
+  const rejected = new Set(s.decisions.rejected || []);
+  return el("div", { class: "retro-step" },
+    el("h3", {}, "C. Experiments for next week", el("span", { class: "who" }, "— you: choose at most 2 and edit the wording if needed; turn down the rest")),
+    s.draft.candidates.map((c) => {
+      const pick = chosen[c.id];
+      const field = (key, label) => {
+        const input = el("input", { value: pick[key], ...(closed ? { disabled: "" } : {}) });
+        input.addEventListener("change", () => decideRetro("chosen", c.id, { change: key === "change" ? input.value : pick.change, measure: key === "measure" ? input.value : pick.measure }).then((ok) => ok && toast("Saved")));
+        return el("label", { class: "detail" }, label, input);
+      };
+      const no = rejected.has(c.id);
+      return el("div", { class: `retro-card experiment ${pick ? "chosen" : ""} ${no ? "rejected" : ""}`, title: refsTitle(c.refs) },
+        el("div", { class: "title-row" }, el("b", {}, `${c.id}. ${c.change}`), landingChip(c),
+          (c.addresses || []).map((a) => el("span", { class: "chip" }, a)),
+          pick && (s.decisions.applied || {})[c.id] ? el("span", { class: "chip high" }, "✓ Applied") : null,
+          el("span", { class: "head-gap" }),
+          el("button", {
+            class: pick ? "primary" : "", ...((closed || (!pick && full)) ? { disabled: "" } : {}),
+            title: !pick && full ? "Two experiments are chosen; unchoose one first" : "",
+            onclick: () => decideRetro("chosen", c.id, pick ? null : {}),
+          }, pick ? "Chosen" : "Choose"),
+          el("button", {
+            class: no ? "primary" : "", ...(closed ? { disabled: "" } : {}),
+            title: no ? "Undo: neither chosen nor turned down" : "Turn it down; retro.md records it and later drafts do not propose it again",
+            onclick: () => decideRetro("rejected", c.id, !no),
+          }, no ? "Turned down" : "Not this")),
+        pick ? [field("change", "Change"), field("measure", "Measure")] : el("div", { class: "detail" }, `Measure: ${c.measure}`));
+    }),
+    closed ? null : applySessionRow(s));
+}
+
+// One button finishes the week: with work to apply, it opens the apply session,
+// which edits, reviews, and commits each change, marks it applied, and closes
+// the week; with none, it closes the week directly. It opens once A and B are decided.
+function applySessionRow(s) {
+  const chosen = s.decisions.chosen || [];
+  const work = chosen.filter((c) => c.landing !== "habit").length
+    + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length;
+  const p = s.pending;
+  const decided = !p.previous.length && !p.frictions.length;
+  const waitTitle = "Decide every experiment in A and friction in B first";
+  if (!work) {
+    return el("div", { class: "retro-toolbar" },
+      el("button", {
+        class: "primary", ...(decided ? {} : { disabled: "" }),
+        title: decided ? "Write retro.md and close the week" : waitTitle,
+        onclick: () => retroPost("/api/retro/close", { none_chosen: !chosen.length }).then((ok) => ok && toast("Week closed")),
+      }, chosen.length ? "Close week" : "Close week without experiments"));
+  }
+  return el("div", { class: "retro-toolbar" },
+    decided ? retroSessionButton("apply", "Apply", "Open apply session")
+      : el("button", { disabled: "", title: waitTitle }, "Apply"),
+    applyStatus(s, work));
+}
+
+// What the apply session is doing, from its Claude session state and the
+// experiments it has marked applied.
+function applyStatus(s, work) {
+  const session = ((retroData.sessions || {})[s.week] || {}).apply;
+  const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit");
+  const done = markable.filter((c) => (s.decisions.applied || {})[c.id]).length;
+  const progress = markable.length ? `${done}/${markable.length} applied` : "";
+  if (!session) return el("span", { class: "detail" }, `${work} change(s): the session edits, reviews, and commits each one, then closes the week`);
+  const [cls, text] = {
+    running: ["medium", "Applying…"],
+    waiting: ["warn", "Waiting for you in the apply session"],
+    interrupted: ["warn", "The apply session stopped; open it to continue"],
+    closed: ["", "The apply session tab is closed"],
+  }[session.state] || ["", session.state];
+  return el("span", {}, el("span", { class: `chip ${cls}` }, text), progress ? el("span", { class: "detail" }, ` ${progress}`) : null);
+}
+
+
+function renderRetro() {
+  const root = $("retro");
+  root.replaceChildren();
+  clearTimeout(retroTimer);
+  if (!retroData) return root.append(el("div", { class: "empty" }, "Loading…"));
+  if (retroData.error) {
+    const hint = retroData.error === "not found" ? " (the server runs old code: run Work Hub: Restart Server)" : "";
+    return root.append(el("div", { class: "empty" }, `Could not load the retro: ${retroData.error}${hint}`));
+  }
+  const s = retroData.shown;
+  const closed = s.stage === "closed";
+  const applying = (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running";
+  if (s.stage === "running" || (retroData.claude_cli || {}).running) retroTimer = setTimeout(loadRetro, 3000);
+  else if (applying && !closed) retroTimer = setTimeout(loadRetro, 10000);
+  const missing = s.facts && Object.keys(s.facts.missing || {}).length
+    ? el("div", { class: "retro-warn" }, `Missing sources: ${Object.entries(s.facts.missing).map(([k, v]) => `${k} (${v})`).join("; ")}`) : null;
+  const failure = s.stage === "failed"
+    ? el("div", { class: "retro-warn" }, s.draft_error || (s.job && s.job.message) || "The run stopped without a draft.") : null;
+  root.append(...[renderRetroToolbar(s), cliLine(retroData.claude_cli), metricsTable(), missing, failure].filter(Boolean));
+  if (s.stage === "not_started") {
+    root.append(el("div", { class: "empty-small" },
+      "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions and experiment candidates. You then decide in A–C, apply in D, and close the week."));
+    return;
+  }
+  if (s.stage === "running") {
+    root.append(el("div", { class: "empty-small" }, s.job ? `Started ${ago(s.job.started)}.` : ""));
+    return;
+  }
+  if (!s.draft) return;
+  root.append(...[
+    el("div", { class: "retro-summary", title: refsTitle(s.draft.summary_refs) },
+      Array.isArray(s.draft.summary) ? el("ul", {}, s.draft.summary.map((line) => el("li", {}, line))) : s.draft.summary),
+    retroTime(s.draft.time || []),
+    renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed)].filter(Boolean));
+}
+
+// One row per area: the area (its evidence on hover), a bar of its share, and the share in percent.
+// PR numbers, commits, and session ids behind a draft text; shown on hover only.
+const refsTitle = (refs) => (refs || []).length ? `Sources: ${refs.join(" ")}` : "";
+
+function retroTime(rows) {
+  if (!rows.length) return null;
+  return el("div", { class: "retro-step" },
+    el("h3", {}, "Where the time went"),
+    el("div", { class: "retro-time" }, rows.map((t) => {
+      const pct = Number((String(t.share).match(/[\d.]+/) || [0])[0]);
+      return [
+        el("div", { class: "area", title: [t.evidence, refsTitle(t.refs)].filter(Boolean).join("\n") },
+          el("b", {}, t.area), t.detail ? el("span", { class: "detail" }, ` — ${t.detail}`) : null),
+        el("div", { class: "bar" }, el("span", { style: `width:${Math.min(100, pct)}%` })),
+        el("div", { class: "share" }, pct ? `${pct}%` : t.share)];
+    })));
+}
+
+// ---------------------------------------------------------------- Toolkit tab
+
+let toolkitData = null;
+let toolkitMoveReason = store("toolkit-move-reason") || "";
+const toolkitMoveChosen = new Set();
+let toolkitPoll = null;
+let toolkitDays = Number(store("toolkit-days")) || 30;
+let toolkitFlow = store("toolkit-flow") || "";
+let toolkitHook = store("toolkit-hook") || "";
+const TK_USE = [["typed", "var(--s1)", "Typed"], ["auto", "var(--s2)", "Auto"]];
+const TK_REASONS = { done: "Done", course: "Course", duplicate: "Duplicate", stale: "Stale" };
+
+async function loadToolkit() {
+  try {
+    toolkitData = await (await fetch(`/api/toolkit?days=${toolkitDays}`, { cache: "no-store" })).json();
+  } catch (e) {
+    toolkitData = { error: String(e) };
+  }
+  renderToolkit();
+  clearTimeout(toolkitPoll);
+  const job = toolkitData.memory_review && toolkitData.memory_review.job;
+  if (job && job.status === "running" && currentTab === "toolkit") toolkitPoll = setTimeout(loadToolkit, 5000);
+}
+
+function setToolkitDays(days) {
+  toolkitDays = days;
+  store("toolkit-days", String(days));
+  loadToolkit();
+}
+
+function shortAgo(iso) {
+  if (!iso) return "";
+  const days = Math.floor((Date.now() - new Date(iso)) / 86400000);
+  return days < 1 ? "today" : `${days}d`;
+}
+
+function tkPanel(title, note, ...body) {
+  return el("div", { class: "tk-panel" }, el("h3", {}, title, note ? el("span", { class: "tk-note" }, note) : null), ...body);
+}
+
+function tkError(section) {
+  return section && !Array.isArray(section) && section.error ? el("div", { class: "tk-error" }, section.error) : null;
+}
+
+function tkKpis(d) {
+  const skills = Array.isArray(d.skills) ? d.skills : [];
+  const idle = skills.filter((s) => s.typed + s.auto === 0);
+  const rules = Array.isArray(d.rules) ? d.rules.flatMap((r) => r.sections || []).reduce((n, s) => n + s.rules, 0) : "–";
+  const tile = (value, label, title, warn) =>
+    el("div", { class: `tile${warn ? " warn" : ""}`, title: title || "" }, el("div", { class: "value" }, String(value)), el("div", { class: "label" }, label));
+  return el("div", { class: "tk-kpis" },
+    tile(skills.length, "Skills"),
+    tile(Array.isArray(d.hooks) ? d.hooks.length : "–", "Hooks"),
+    tile(rules, "Rules", "Bullets in the global and the workspace CLAUDE.md"),
+    tile(d.memory && d.memory.items ? d.memory.items.length : "–", "Memories"),
+    tile(idle.length, `Unused ${d.usage_days}d`, idle.map((s) => s.name).join("\n"), idle.length > 0));
+}
+
+function tkWindowToggle(d) {
+  return el("span", { class: "tk-window" }, d.usage_windows.map((days) =>
+    el("button", { class: days === d.usage_days ? "active" : "", onclick: () => setToolkitDays(days) }, `${days}d`)));
+}
+
+function tkSkills(d) {
+  if (!Array.isArray(d.skills)) return tkPanel("Skill usage", null, tkError(d.skills));
+  const rows = [...d.skills].sort((a, b) => (b.typed + b.auto) - (a.typed + a.auto) || (b.last || "").localeCompare(a.last || ""));
+  const max = Math.max(1, ...rows.map((s) => s.typed + s.auto));
+  const legend = el("span", { class: "tk-legend" }, TK_USE.map(([, c, label]) => el("span", { class: "tk-key", style: `--c:${c}` }, label)));
+  const bars = el("div", { class: "tk-bars" }, rows.map((s) => {
+    const total = s.typed + s.auto;
+    const idle = total === 0;
+    const tip = `${s.description}\n\nTyped ${s.typed} · Auto ${s.auto}${s.last ? ` · last ${new Date(s.last).toLocaleDateString()}` : ""}`;
+    const missing = ["claude", "codex"].filter((k) => !s.installed[k]);
+    const track = idle ? el("div", { class: "track none" })
+      : el("div", { class: "track", style: `width:${(total / max) * 100}%` },
+          TK_USE.filter(([k]) => s[k] > 0).map(([k, c]) => el("span", { style: `--c:${c};flex:${s[k]}` })));
+    return el("div", { class: "row" },
+      el("span", { class: `name${idle ? " idle" : ""}`, title: tip, onclick: () => openDoc(s.path) }, s.name,
+        missing.length ? el("span", { class: "chip warn", title: "Run ai-agent-config/install.sh" }, `not in ${missing.join(", ")}`) : null),
+      el("div", { class: idle ? "idle" : "", title: tip }, track),
+      el("span", { class: `num${idle ? " idle" : ""}`, title: tip }, String(total)),
+      el("span", { class: "when", title: tip }, shortAgo(s.last)));
+  }));
+  const also = d.other_skill_uses.length
+    ? el("div", { class: "tk-also", title: "Plugin and project skills used in the same period" }, "Also used",
+        d.other_skill_uses.slice(0, 10).map((o) => el("span", { class: "chip", title: `Typed ${o.typed} · Auto ${o.auto}` }, `${o.name} ${o.typed + o.auto}`)))
+    : null;
+  return tkPanel("Skill usage", el("span", { class: "tk-legend" }, legend, tkWindowToggle(d)),
+    d.usage_error ? el("div", { class: "tk-error" }, d.usage_error) : null, bars, also);
+}
+
+// The calls one skill makes, drawn as a tree: each call shows the sentence that
+// makes it, and a skill already on the path is listed but not expanded again.
+function tkFlowTree(id, edges, byName, path = new Set()) {
+  const calls = edges.filter((e) => e.kind === "call" && e.source === id);
+  if (!calls.length) return null;
+  return el("ul", {}, calls.map((e) => {
+    const name = e.target.slice("skill:".length);
+    const repeat = path.has(e.target);
+    return el("li", {},
+      el("span", { class: `tk-step${repeat ? " repeat" : ""}`, title: `${e.examples.join("\n\n")}`, onclick: () => byName[name] && openDoc(byName[name].path) },
+        el("b", {}, name), el("span", { class: "why" }, repeat ? "(already above)" : e.examples[0].replace(/^\.\.\./, ""))),
+      repeat ? null : tkFlowTree(e.target, edges, byName, new Set([...path, e.target])));
+  }));
+}
+
+function tkFlows(d) {
+  const g = d.graph;
+  if (!g || g.error || !Array.isArray(d.skills)) return tkPanel("Skill flows", null, tkError(g) || tkError(d.skills));
+  const byName = Object.fromEntries(d.skills.map((s) => [s.name, s]));
+  const callsOf = (name) => g.edges.filter((e) => e.kind === "call" && e.source === `skill:${name}`).length;
+  const skills = [...d.skills].sort((a, b) => (callsOf(b.name) > 0) - (callsOf(a.name) > 0) || (b.typed + b.auto) - (a.typed + a.auto));
+  const open = byName[toolkitFlow] ? toolkitFlow : "";
+  const pick = (name) => { toolkitFlow = toolkitFlow === name ? "" : name; store("toolkit-flow", toolkitFlow); renderToolkit(); };
+  const cards = el("div", { class: "tk-cards" }, skills.map((s) => {
+    const n = callsOf(s.name), total = s.typed + s.auto;
+    return el("div", { class: `tk-card${s.name === open ? " open" : ""}${total === 0 ? " idle" : ""}`, title: s.description, onclick: () => pick(s.name) },
+      el("span", {}, s.name),
+      el("span", { class: "side" }, n ? el("span", { class: "calls", title: `Calls ${n} skill${n > 1 ? "s" : ""}` }, `→ ${n}`) : null, String(total)));
+  }));
+  let flow = null;
+  if (open) {
+    const id = `skill:${open}`;
+    const nodeLabel = Object.fromEntries(g.nodes.map((n) => [n.id, n]));
+    const rules = g.edges.filter((e) => e.kind === "rule" && e.target === id);
+    const callers = g.edges.filter((e) => e.kind === "call" && e.target === id);
+    const tree = tkFlowTree(id, g.edges, byName, new Set([id]));
+    flow = el("div", { class: "tk-flow" },
+      rules.length ? el("div", { class: "chips" }, el("span", { class: "head-label" }, "Triggered by"),
+        rules.map((e) => { const r = nodeLabel[e.source]; return el("span", { class: "chip info", title: e.examples.join("\n\n"), onclick: () => openDoc(r.path) },
+          r.scope === "Global" ? r.label : `${r.scope}: ${r.label}`); })) : null,
+      callers.length ? el("div", { class: "chips" }, el("span", { class: "head-label" }, "Called by"),
+        callers.map((e) => { const name = e.source.slice("skill:".length); return el("span", { class: "chip area", title: e.examples.join("\n\n"), onclick: () => pick(name) }, name); })) : null,
+      el("ul", { class: "tk-tree" }, el("li", {},
+        el("span", { class: "tk-step root", title: byName[open].description, onclick: () => openDoc(byName[open].path) }, open),
+        tree || el("div", { class: "empty-small" }, "Calls no other skill"))));
+  }
+  return tkPanel("Skill flows", open ? "Click a card again to close" : "Click a skill to expand what it calls", cards, flow);
+}
+
+let toolkitBusy = false;
+
+async function startMemoryReview() {
+  if (toolkitBusy) return;
+  toolkitBusy = true;
+  renderToolkit();
+  const res = await post("/api/memory/review").finally(() => { toolkitBusy = false; });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); return; }
+  loadToolkit();
+}
+
+async function archiveMemories() {
+  const files = [...toolkitMoveChosen];
+  if (!files.length || toolkitBusy) return;
+  toolkitBusy = true;
+  renderToolkit();
+  const res = await post("/api/memory/archive", { files }).finally(() => { toolkitBusy = false; });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); return; }
+  toolkitMoveChosen.clear();
+  toast(`Archived ${res.data.archived.length} to ${res.data.to}`);
+  loadToolkit();
+}
+
+function tkMemory(d) {
+  const m = d.memory;
+  if (!m || m.error) return tkPanel("Memory", null, tkError(m));
+  const { review, job } = d.memory_review || {};
+  const running = job && job.status === "running";
+  const titles = Object.fromEntries(m.items.map((i) => [i.path.split("/").pop(), i.title]));
+  const paths = Object.fromEntries(m.items.map((i) => [i.path.split("/").pop(), i.path]));
+  const action = el("button", { class: "tk-act primary", ...(running || toolkitBusy ? { disabled: "" } : {}), onclick: startMemoryReview,
+    title: "Run Claude over every memory: highlights and what to move out" },
+    running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : review ? "Review again" : "Review");
+  const title = el("span", {}, el("span", { class: "tk-link", title: "Open MEMORY.md", onclick: () => openDoc(m.path) }, "Memory"), action);
+  const note = review && !review.error ? `reviewed ${ago(review.generated_at)}` : null;
+  const failed = job && job.status === "failed" ? el("div", { class: "tk-error" }, `Last review failed: ${job.message}`) : null;
+  if (!review || review.error) {
+    return tkPanel(title, null, failed, review && review.error ? el("div", { class: "tk-error" }, review.error)
+      : el("div", { class: "empty-small" }, running ? "Claude is reading every memory; this takes a few minutes." : "Press Review for highlights and the memories worth moving out."));
+  }
+  const highlights = el("div", { class: "tk-highlights" }, review.highlights.map((h) =>
+    el("div", { class: "tk-highlight", title: (h.files || []).map((f) => titles[f] || f).join("\n") },
+      el("b", {}, h.title), el("ul", {}, (h.bullets || [h.detail]).filter(Boolean).map((b) => el("li", {}, b))))));
+  const counts = Object.fromEntries(Object.keys(TK_REASONS).map((r) => [r, review.move_out.filter((i) => i.reason === r).length]));
+  const reason = counts[toolkitMoveReason] ? toolkitMoveReason : "";
+  const shown = review.move_out.filter((i) => !reason || i.reason === reason);
+  const pickReason = (r) => { toolkitMoveReason = toolkitMoveReason === r ? "" : r; store("toolkit-move-reason", toolkitMoveReason); renderToolkit(); };
+  const toggle = (file) => { toolkitMoveChosen.has(file) ? toolkitMoveChosen.delete(file) : toolkitMoveChosen.add(file); renderToolkit(); };
+  const head = el("div", { class: "tk-moveout-head" },
+    el("span", { class: "head-label", title: "Click a memory to strike it out; Apply archives the struck ones" }, `Move out ${review.move_out.length}`),
+    Object.entries(TK_REASONS).filter(([r]) => counts[r]).map(([r, label]) =>
+      el("span", { class: `chip${reason === r ? " on" : ""}`, onclick: () => pickReason(r) }, `${label} ${counts[r]}`)),
+    toolkitMoveChosen.size ? el("span", { class: "tk-archive" },
+      el("button", { onclick: () => { toolkitMoveChosen.clear(); renderToolkit(); } }, "Clear"), " ",
+      el("button", { class: "primary", ...(toolkitBusy ? { disabled: "" } : {}), onclick: archiveMemories }, `Apply: archive ${toolkitMoveChosen.size}`)) : null);
+  const rows = el("div", { class: "tk-moveout" }, shown.map((i) => el("div", {
+      class: `row${toolkitMoveChosen.has(i.file) ? " struck" : ""}`, onclick: () => toggle(i.file),
+      title: [i.why, i.evidence && `Evidence: ${i.evidence}`, i.keep_elsewhere && `Lasting content: ${i.keep_elsewhere}`].filter(Boolean).join("\n\n") },
+    el("span", { class: "title" }, titles[i.file] || i.file),
+    el("span", { class: "chip" }, TK_REASONS[i.reason]),
+    el("span", { class: "why" }, i.why),
+    el("span", { class: "open", title: "Open the memory", onclick: (ev) => { ev.stopPropagation(); openDoc(paths[i.file]); } }, "↗"))));
+  return tkPanel(title, note, failed, highlights, review.move_out.length ? [head, rows] : el("div", { class: "empty-small" }, "Nothing to move out."));
+}
+
+// Renders a docstring's paragraphs, Markdown tables, and `code` spans.
+function tkDoc(text) {
+  const inline = (s) => s.split(/(`[^`]+`)/).map((part) => part.startsWith("`") && part.endsWith("`") && part.length > 1 ? el("code", {}, part.slice(1, -1)) : part);
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  return el("div", { class: "tk-doc" }, text.split(/\n\s*\n/).map((block) => {
+    const lines = block.split("\n");
+    if (lines.every((l) => l.trim().startsWith("|"))) {
+      const rows = lines.filter((l) => !/^\s*\|[\s|:-]+\|\s*$/.test(l)).map(cells);
+      return el("table", {}, el("tr", {}, rows[0].map((c) => el("th", {}, inline(c)))),
+        rows.slice(1).map((r) => el("tr", {}, r.map((c) => el("td", {}, inline(c))))));
+    }
+    return el("p", {}, inline(lines.map((l) => l.trim()).join(" ")));
+  }));
+}
+
+function tkHooks(d) {
+  if (!Array.isArray(d.hooks)) return tkPanel("Hooks", null, tkError(d.hooks));
+  const events = d.hook_events.filter((e) => d.hooks.some((h) => h.event === e));
+  const extra = [...new Set(d.hooks.map((h) => h.event))].filter((e) => !events.includes(e));
+  const key = (h) => `${h.event}:${h.script}`;
+  const pick = (h) => { toolkitHook = toolkitHook === key(h) ? "" : key(h); store("toolkit-hook", toolkitHook); renderToolkit(); };
+  const open = d.hooks.find((h) => key(h) === toolkitHook);
+  const grid = el("div", { class: "tk-hooks" }, [...events, ...extra].map((e) => el("div", {},
+    el("div", { class: "event" }, e),
+    d.hooks.filter((h) => h.event === e).map((h) => el("div", {
+      class: `tk-hook${h.installed ? "" : " off"}${open === h ? " open" : ""}`, onclick: () => pick(h), title: h.summary,
+    }, el("b", {}, h.script.replace(/\.(py|sh)$/, "")), h.matcher ? el("span", { class: "chip" }, h.matcher) : null)))));
+  const detail = open ? el("div", { class: "tk-hook-detail" },
+    el("div", { class: "lead" }, open.summary || open.script),
+    el("div", { class: "meta" },
+      el("span", {}, "When"), el("span", {}, open.event, open.matcher ? ` · tools ${open.matcher}` : ""),
+      el("span", {}, "Runs"), el("code", {}, open.command),
+      open.timeout ? [el("span", {}, "Timeout"), el("span", {}, `${open.timeout} s`)] : null,
+      el("span", {}, "Installed"), el("span", { class: open.installed ? "" : "tk-error" }, open.installed ? "yes" : "no: run ai-agent-config/install.sh"),
+      el("span", {}, "Script"), el("a", { onclick: () => openDoc(open.path) }, open.script)),
+    open.detail ? tkDoc(open.detail) : null) : null;
+  return tkPanel("Hooks", open ? null : "Click a hook for details", grid, detail);
+}
+
+function renderToolkit() {
+  const root = $("toolkit");
+  const d = toolkitData;
+  if (!d) { root.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
+  if (d.error) { root.replaceChildren(el("div", { class: "retro-warn" }, d.error)); return; }
+  root.replaceChildren(
+    tkKpis(d),
+    tkSkills(d),
+    tkFlows(d),
+    tkHooks(d),
+    tkMemory(d));
+}
+
+window.addEventListener("focus", () => { if (currentTab === "toolkit") loadToolkit(); });
+window.addEventListener("focus", () => { if (currentTab === "retro") loadRetro(); });
+$("tab-prs").addEventListener("click", () => showTab("prs"));
+$("tab-retro").addEventListener("click", () => showTab("retro"));
+$("tab-toolkit").addEventListener("click", () => showTab("toolkit"));
+$("tab-projects").addEventListener("click", () => showTab("projects"));
+// A link such as /?project=<id>&view=design opens that project and view.
+(() => {
+  const q = new URLSearchParams(location.search);
+  if (q.get("project")) { selectProject(q.get("project")); currentTab = "projects"; }
+  if (q.get("project") && q.get("view")) store(`work-hub-view-${q.get("project")}`, q.get("view"));
+})();
+window.addEventListener("focus", refreshOnReturn);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOnReturn(); });
+showTab(currentTab);
+</script>
+</body>
+</html>

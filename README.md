@@ -1,0 +1,310 @@
+# Work Hub
+
+A local page that lists the open PRs assigned to me, says in 2-3 lines what
+each one changes, and orders them for today's review. Above them, it lists my
+own PRs that reviewers assigned back to me, with their approval state.
+
+## Setup
+
+Copy `config.example.json` to `config.local.json` and fill in the paths. git
+ignores `config.local.json`. `settings.py` reads it; its docstring lists the
+keys:
+
+| Key                 | Meaning                                                       |
+| ------------------- | ------------------------------------------------------------- |
+| `workspace`         | the git checkout whose PRs, sessions, and branches are tracked |
+| `notes_root`        | the folder that holds `projects/`, `retros/`, `reviews/`, and `memory-archive/` |
+| `agent_config_root` | the agent config repository (default `<notes_root>/ai-agent-config`) |
+| `worktrees_dir`     | project worktrees (default `<workspace>-worktrees`)            |
+| `push_env`          | environment variables added to each `git push` the watcher runs |
+
+In VS Code, set `prTriage.toolDir` to this folder; the extension reads
+`config.local.json` from there.
+
+## Open
+
+Click **Work Hub** in the VS Code status bar (bottom left). The queue opens as
+an editor tab that can be dragged to another editor group or into its own
+window. When the server is not running, the button starts it in the
+background; that one server keeps running for every VS Code window.
+
+The button comes from the local extension in `vscode-extension/`. To rebuild
+and reinstall it after changing `extension.js`:
+
+```bash
+cd vscode-extension
+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \
+  --install-extension "$(python3 build_vsix.py)" --force
+```
+
+After changing `server.py`, `triage.py`, or `index.html`, run
+**Work Hub: Restart Server** from the Command Palette. The server log
+is `data/server.log`.
+
+Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
+
+## Use
+
+- **Refresh** fetches the PRs with `gh` and ranks them with `claude -p`.
+  When no PR head, description, or review state changed, it reuses the last
+  ranking and finishes in seconds; otherwise ranking takes about 1-2 minutes.
+- **Re-rank** asks Claude to rank again even when nothing changed.
+- **Include PRs I reviewed** adds open PRs I reviewed before. The ones with
+  new pushes or re-requests since my review rank with the rest; the others go
+  under "Waiting on author".
+- **Open review** switches to the Claude Code session that already ran
+  `cross-agent-review` on this PR. **Start review** opens a new Claude Code
+  tab with `<title>- #<number> [pr-review:<number>]` and `/cross-agent-review`
+  filled in; press Enter there to start. The `[pr-review:<number>]` tag makes
+  the `title-session.py` hook title the session `[<number>] <PR title>`; no
+  other prompt changes a session title to a PR number. Until then the button reads "— opened", and for three
+  minutes a second click asks before opening another tab with the same prompt.
+  These buttons show only in the VS Code tab, and only
+  act in the window that has the review workspace open:
+  `prTriage.reviewWorkspace`, or `workspace` in `config.local.json` when that
+  setting is empty. `review_sessions.py` finds a PR's
+  session: a typed message in that workspace's transcripts that names
+  `cross-agent-review` (or `verify-reviewer-comments` for my PRs) and exactly one PR (`#N`, `pull/N`). When several
+  sessions match, the most recently active one wins.
+- **My PRs** lists my open drafts and my open PRs assigned to me (a reviewed
+  PR comes back assigned to its author). Each shows:
+  - Approval: GitHub's `reviewDecision` when the base branch requires
+    reviews. Otherwise, as for a PR stacked on another branch, each
+    reviewer's latest approving or change-requesting review decides:
+    any change request wins, then any approval.
+  - Unresolved review threads, and how many of them need a reply (the last
+    comment is not mine).
+  They sort by progress, without Claude: PRs with auto-merge requested come
+  last and drafts just before them; before those, a PR with every thread resolved, then one with an
+  analysis session, then the rest. Ties go to the PR that blocks more open
+  PRs stacked above it, then to the lower number.
+- **Analyze comments** opens a new Claude Code tab with
+  `<title>- #<number> [pr-review:<number>]` and `/verify-reviewer-comments`
+  filled in. Once that session exists, the
+  button becomes **Open analysis** and switches to it. Sessions are found the
+  same way as review sessions, by the skill name and one PR number.
+- **Auto-merge** (My PRs; enabled once every review thread is resolved, as of
+  the last Refresh) hands the PR to a watcher in the server, which checks
+  every 3 minutes:
+  - A PR whose base is `main` gets GitHub auto-merge (squash). A stacked PR
+    waits; when its parent merges, GitHub retargets it to `main`, and the
+    watcher enables auto-merge then.
+  - `main` requires an up-to-date branch, so whenever GitHub reports the PR
+    BEHIND, the watcher runs GitHub's update branch (merges `main` in).
+  - When a retargeted stacked PR conflicts with `main`, the watcher
+    cherry-picks the PR's own commits (those that neither the merged parent's
+    last head nor `main` reaches) onto `main` in the worktree
+    `<worktrees_dir>/pr-queue-rebase`, force-pushes with a lease on
+    the old head, and moves my PRs stacked above it onto the new commits the
+    same way. A local checkout of a rebased branch then needs
+    `git fetch` and a reset to the remote branch.
+  - A macOS notification says when a PR merged, conflicts, fails CI, or is
+    blocked (unresolved threads, missing approval); the chip on the card shows
+    the current state. The watcher does not fix any of these itself.
+  - **Cancel auto-merge** stops the watcher for that PR and disables
+    auto-merge on GitHub.
+  The watcher runs only while the server runs; while the laptop sleeps,
+  GitHub keeps auto-merge on but nothing updates a BEHIND branch. After
+  waking, the watcher catches up within 3 minutes; **Refresh** makes it check
+  at once, re-enabling auto-merge if it was turned off. VS Code starts the server at
+  startup when some PR waits on auto-merge. State: `data/auto_merge.json`.
+  `python3 auto_merge.py --dry-run <PR URL>...` prints what the watcher would
+  do; `--dry-run-rebase <PR URL>` rebases in the worktree without pushing.
+- Click a section heading (My PRs, To review, ...) to collapse or expand it;
+  the page remembers the collapsed sections.
+- **Copy command** copies `<command> <PR URL>` for pasting into Claude Code;
+  pick the command in **Copy as**.
+- **Done** hides a PR until its author pushes a new head commit.
+
+## Ranking
+
+Claude reads each PR's description and these signals, then orders them:
+
+| Signal          | Source                                                          |
+| --------------- | --------------------------------------------------------------- |
+| Domain fit      | the description against `profile.md`                           |
+| Blocking others | open PRs whose base branch is this PR's head branch, transitively |
+| Waiting time    | since I was assigned, or since new activity after my last review |
+| Quick wins      | additions + deletions, and CI state                             |
+
+Edit `profile.md` to change what counts as my domain; git ignores it, and
+`profile.example.md` shows its form. Without it, every PR gets medium domain
+fit. If `claude -p` fails, the page shows the error and falls back to a fixed signal formula
+(`fallback_score` in `triage.py`).
+
+The ranking runs on `claude-sonnet-5-5`; set `PR_TRIAGE_MODEL` before
+starting the server to pick another model.
+
+## Files
+
+- `settings.py`: the per-user paths from `config.local.json`.
+- `triage.py`: fetch, signals, ranking; also runs from the command line.
+- `server.py`: localhost-only server for the page.
+- `index.html`: the page.
+- `auto_merge.py`: the auto-merge watcher; also runs from the command line.
+- `retro.py`: the weekly retro: collect, draft, decide, close.
+- `claude_cli.py`: the `claude` CLI version check and update.
+- `toolkit.py`: the Toolkit tab's inventory and skill usage.
+- `memory_review.py`: the Toolkit tab's memory review and archiving.
+- `data/`: last result (`latest.json`), Done marks (`done.json`), and
+  auto-merge requests (`auto_merge.json`).
+
+## Projects tab
+
+The **Projects** tab tracks design projects as a tree. Management lives apart
+from the design docs: each project is a `<id>.project.yaml` under
+`<notes_root>/projects` (override with `PROJECTS_ROOT`) whose `doc` links
+its design doc; the tool never edits a design doc. Items are PRs or sub-projects; status comes
+from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
+`state` (`cancelled`, `wip`, `done`).
+
+- `projects.py` is the CLI and module: `check`, `status [id] [--refresh]`,
+  `dot <id>`, `table <id>`, `sync [id] [--dry-run]`. The project files use a
+  YAML subset that needs no third-party package; see the module docstring.
+- `sync` writes the generated management page `<id>.md` beside each project
+  file: links to the design doc, parent, and children, the graph, and the table.
+  The server also regenerates the pages whenever the Projects tab loads; a page
+  is written only when its content changed.
+- The **Design doc** button opens the project's design doc in a VS Code tab
+  (extension message `openFile`, Markdown files under the home directory only).
+- Sessions are found by a tag in a typed prompt: `[project:<id> manager]`,
+  `[project:<id> design]`, `[project:<id> item:<item-id>]`. The page pre-fills
+  it; `review_sessions.find_project_sessions()` finds the newest session per slot.
+- PR status is cached in `data/project_prs.json` for 3 minutes.
+- The graph is rendered by Graphviz `dot -Tsvg` on the server.
+- Each project has a **Design** view (stage bar Draft → Reviewed → Decided →
+  Split → Build, the running or finished design review, and the decision
+  graph from `decisions:`) and an **Implementation** view (the PR board).
+- The design view shows the top-down steps (L0 Frame → L4 PR split, from
+  `design_frozen:`), the project's `invariants:`, its direct-instruction
+  `courses:` with a link per chapter, and a decision board with one column
+  band per `level`. Each card shows its warnings from `projects.py check` and
+  a link to each chapter in its `learn:` list.
+- A PR session keeps `briefs/<project>/<item>.status.json` (the brief's
+  Finish section): `implementing`, `reviewing` (an automatic
+  cross-agent-review once the tests pass), `needs_you` with its questions,
+  and `submitting` (it commits, pushes, and opens a draft PR without asking).
+  The item's card shows the state; `needs_you` questions, an unreadable file, and a session silent for
+  6 hours appear under **Needs you** with a button to open the session.
+- Each project session has a state: running, waiting (its turn ended),
+  interrupted (its process is gone mid-turn, or while its status file says
+  implementing or reviewing), or closed. The process comes from the
+  `record-session-process` hook (`~/.claude/session-processes.json`) or a
+  `--resume` argument. An interrupted session appears under **Needs you**;
+  an item with a session shows as Started instead of Ready.
+- `build_slot.py` runs a build or test command only while holding one of the
+  machine's build slots (`BUILD_SLOTS`, default 2), so sessions do not build
+  at once. The command inherits the lock, so a slot frees only when the
+  command has also exited. The Projects page shows who builds and who waits;
+  so does `projects.py status`. Briefs tell PR sessions to use it.
+- While a Claude session has an open turn, a build slot is held, or a brief
+  is being prepared, the server holds `caffeinate -i` so idle sleep does not
+  pause the agents; the display still sleeps. The Projects page shows it.
+- **Start top-down design** (or **Design session** once it started) opens a
+  Claude session running `/top-down-design <id>`.
+- **Needs you** lists, across projects: decisions in `proposed`, finished or
+  stalled design reviews, items ready to start, and your PRs with review
+  comments to answer.
+- **Reload** refetches every PR state from GitHub (`/api/projects?refresh=1`);
+  coming back to the page after 10 minutes does the same. Background prepare
+  jobs are kept in `data/prepare_jobs.json`, so a job cut off by sleep or a
+  restart shows as interrupted, with Retry.
+- `/?project=<id>&view=design` opens a project in a view.
+
+## Retro tab
+
+The **Retro** tab runs a weekly retro of the development and agent workflow:
+it collects what happened, lets Claude draft the frictions and experiment
+candidates, and keeps the user's choices. Meetings and other work are out of
+scope.
+
+Each week is a directory under `<notes_root>/retros` (override with
+`RETROS_ROOT`), named by ISO week (`2026-W48`). The page derives the stage from
+its files:
+
+| File | Written by | Holds |
+| ---- | ---------- | ----- |
+| `facts.json` | `retro.py collect`, no LLM | PRs, reviews given, branches, Claude and Codex sessions, project items, memory files; `metrics`, `signals`, sources that failed under `missing` |
+| `draft.json` | `claude -p` running the `weekly-retro` skill | summary, time split, last week's experiments with evidence, frictions, experiment candidates |
+| `decisions.json` | the page only (`retro.decide`) | verdicts, the note, chosen experiments, applied marks, `closed_at` |
+| `retro.md` | **Close week** | the closed record |
+
+A period starts where the last closed retro ended (7 days back for the first)
+and ends when facts are collected.
+
+- **Start retro** runs `retro.py run <week>` in the background: collect, then
+  draft (about 2 minutes). The job is kept in `data/retro_jobs.json`; a job cut
+  off by sleep shows as failed, with **Retry**. The draft runs on
+  `claude-opus-5-5`; set `RETRO_DRAFT_MODEL` to pick another model.
+- The user decides in three steps: **A** keep, adjust, or drop each of last
+  week's experiments; **B** mark each friction as a problem, not a problem, or
+  known, and add an optional note; **C** choose at most two candidates and edit
+  their wording, and turn down the others with **Not this**. `retro.md` lists
+  the turned-down candidates, and later drafts get them as
+  `facts.rejected_candidates` so they do not propose them again.
+- **Apply**, under C, opens the apply session
+  (`/weekly-retro apply <dir> [retro:<week> apply]`) for the chosen
+  experiments that are not habits and for the adjusted or dropped ones. It
+  edits, reviews its own diff, and commits each experiment without asking,
+  records it with `retro.py mark-applied <week> <id>`, and closes the week
+  with `retro.py close`. Next to the button the page shows the session's
+  state (applying, waiting for you, stopped) and how many are applied, and
+  each chosen card shows ✓ Applied. With nothing to apply, the button closes
+  the week directly.
+- **Discuss** opens a session to ask about the draft; **Re-draft** collects and
+  drafts again and clears every choice except the note.
+- Next week's retro checks the experiments this week chose, plus the ones it
+  adjusted. The metrics table compares the last six weeks.
+- From Friday on, a week without a started retro appears under **Needs you**
+  in the Projects tab, as do pending decisions and experiments to apply.
+- `python3 retro.py collect|run|state|close [week]` does the same from the
+  command line.
+
+### Claude CLI updates
+
+Work Hub's background runs (ranking, prepare, retro draft) call the `claude`
+CLI on PATH, a native install at `~/.local/bin/claude` that nothing updates by
+itself. `claude_cli.py` compares its version with the newest installed Claude
+Code VS Code extension, which VS Code keeps current; `claude update` has no
+check-only mode, so this needs no network call. When the CLI is behind, the
+Retro tab and **Needs you** show **Update CLI**, which runs `claude update`.
+The button is disabled, with the reason in its tooltip, while the CLI is up to
+date, an update runs, a Work Hub job uses the CLI, or any other process runs a
+binary of the native install.
+
+## Toolkit tab
+
+The **Toolkit** tab shows what the agent setup holds right now. `toolkit.py`
+reads it from the source files on each load, so it cannot drift from them:
+
+- **Skill usage**: each skill in `ai-agent-config/skills/`, with a bar for
+  its uses in the last 7 or 30 days (the toggle on the right). Blue is a
+  slash command I typed; orange is a Skill tool call the agent made on its
+  own. A red chip means `install.sh` has not linked the skill into
+  `~/.claude/skills` or `~/.codex/skills`. **Also used** lists plugin and
+  project skills from the same transcripts.
+- **Skill flows**: one card per skill; `→ N` says it calls N other skills.
+  Click a card to expand its flow: the skills it calls, and what those call,
+  each with the sentence that makes the call. Above the flow, **Triggered by**
+  lists the `CLAUDE.md` sections that name the skill and **Called by** the
+  skills that call it. A skill calls another when its text has a verb such as
+  "run", "follow", or "use" shortly before the name; "For <case>, use X", "as
+  in Step 1 of X", and paths such as `../X/references/...` are not calls.
+- **Hooks**: `ai-agent-config/claude/settings-hooks.json` by event; a red
+  border means the command is not in `~/.claude/settings.json` or the script
+  is not linked. Click a hook for its event, command, and the full docstring.
+- **Memory**: **Review** runs `memory_review.py`, one `claude -p` pass over
+  every memory of the review workspace, in the background. It shows 5-8
+  highlights as short bullets, and the memories worth moving out, each with a
+  reason (done, course, duplicate, stale) and the evidence in its tooltip. The
+  page text names work by what it does; PR, issue, and commit numbers appear
+  only in the evidence. Click a memory to strike it out, and click again to
+  keep it; **Apply** moves the struck ones to
+  `<notes_root>/memory-archive/<date>/` and removes their `MEMORY.md`
+  lines. To restore one, move it back and add its line again. Reviews are kept
+  in `data/memory_review/`; the page shows the newest one that still
+  validates.
+
+Descriptions are in tooltips; click a name to open its file. Usage counting
+shares `retro.skill_uses` with the Retro tab, which counts only typed commands.
+`python3 toolkit.py` prints the same data as JSON.

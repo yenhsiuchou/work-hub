@@ -1,0 +1,610 @@
+"""Serve the PR review queue on localhost for VS Code's Simple Browser.
+
+Run `python3 server.py`, then open http://localhost:8765 with the
+"Simple Browser: Show" command.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import auto_merge
+import build_slot
+import claude_cli
+import memory_review
+import projects
+import retro
+import review_sessions
+import toolkit
+import triage
+
+PORT = 8765
+INDEX_PATH = triage.TOOL_DIR / "index.html"
+DONE_PATH = triage.DATA_DIR / "done.json"
+# Design review reports the user marked read; they leave "Needs you".
+READ_RUNS_PATH = triage.DATA_DIR / "read_runs.json"
+PID_PATH = triage.DATA_DIR / "server.pid"
+ALLOWED_HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
+# A cross-site page cannot send this header without a CORS preflight, which
+# this server never approves, so every state-changing request must carry it.
+REQUEST_HEADER = "X-PR-Triage"
+
+
+class RefreshJob:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = False
+        self.log: list[str] = []
+        self.error: str | None = None
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"running": self.running, "log": self.log[-20:], "error": self.error}
+
+    def start(self, sources: list[str], force_rerank: bool) -> bool:
+        with self.lock:
+            if self.running:
+                return False
+            self.running = True
+            self.log = []
+            self.error = None
+        threading.Thread(target=self._run, args=(sources, force_rerank), daemon=True).start()
+        return True
+
+    def _append(self, line: str) -> None:
+        with self.lock:
+            self.log.append(line)
+        print(line, file=sys.stderr)
+
+    def _run(self, sources: list[str], force_rerank: bool) -> None:
+        try:
+            triage.refresh(sources, force_rerank=force_rerank, log=self._append)
+        except Exception as exc:  # report any failure to the page
+            with self.lock:
+                self.error = str(exc)
+            self._append(f"Refresh failed: {exc}")
+        finally:
+            with self.lock:
+                self.running = False
+
+
+class BackgroundJobs:
+    """Background runs, one at a time per key, each judged by the file it must write.
+
+    The jobs live in a JSON file, not only in memory, so their state survives a
+    server restart or a sleep: a job whose process is gone is done when its
+    output exists, and interrupted otherwise.
+    """
+
+    def __init__(self, path, timeout_s: int) -> None:
+        self.path = path
+        self.timeout_s = timeout_s
+        self.lock = threading.Lock()
+
+    def _load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _save(self, jobs: dict) -> None:
+        triage.DATA_DIR.mkdir(exist_ok=True)
+        self.path.write_text(json.dumps(jobs, indent=1))
+
+    @staticmethod
+    def _output(job: dict) -> str:
+        # Prepare jobs written before the output key existed name their file "brief".
+        return job.get("output") or job.get("brief", "")
+
+    @staticmethod
+    def _alive(pid) -> bool:
+        if not pid:
+            return False
+        try:
+            os.kill(int(pid), 0)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            jobs = self._load()
+            changed = False
+            for job in jobs.values():
+                if job["status"] != "running" or self._alive(job.get("pid")) or job.get("pid") is None and job.get("owner") == os.getpid():
+                    continue
+                done = os.path.exists(self._output(job))
+                job.update(status="done" if done else "failed",
+                           message=job.get("message") or ("" if done else "Interrupted (the computer slept or the server restarted)"),
+                           finished=datetime.now(timezone.utc).isoformat())
+                changed = True
+            if changed:
+                self._save(jobs)
+            return jobs
+
+    def running(self, key: str) -> dict | None:
+        current = self.snapshot().get(key)
+        return current if current and current["status"] == "running" else None
+
+    def _launch(self, key: str, cmd: list[str], output, cwd, env: dict) -> dict:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                cwd=cwd, env=env, start_new_session=True)
+        job = {"status": "running", "pid": proc.pid, "owner": os.getpid(), "output": str(output),
+               "started": datetime.now(timezone.utc).isoformat(), "message": ""}
+        with self.lock:
+            jobs = self._load()
+            jobs[key] = job
+            self._save(jobs)
+        threading.Thread(target=self._wait, args=(key, proc, output), daemon=True).start()
+        return job
+
+    def _wait(self, key: str, proc: subprocess.Popen, output) -> None:
+        try:
+            out, _ = proc.communicate(timeout=self.timeout_s)
+            ok = proc.returncode == 0 and output.exists()
+            tail = (out or "").strip()[-600:]
+            result = {"status": "done" if ok else "failed",
+                      "message": tail if ok else (tail or f"exited with {proc.returncode}") + ("" if output.exists() else f" (no {output.name} written)")}
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            result = {"status": "failed", "message": "Timed out"}
+        except Exception as exc:  # report any failure to the page
+            result = {"status": "failed", "message": str(exc)}
+        print(f"job {key}: {result['status']}", file=sys.stderr, flush=True)
+        with self.lock:
+            jobs = self._load()
+            jobs.setdefault(key, {}).update(result, finished=datetime.now(timezone.utc).isoformat())
+            self._save(jobs)
+
+
+def _claude_env() -> dict:
+    """The environment for a nested `claude` run, which refuses to start inside a Claude session."""
+    return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+
+
+class PrepareJobs(BackgroundJobs):
+    """`claude -p` runs that write a project item's brief."""
+
+    def __init__(self) -> None:
+        super().__init__(triage.DATA_DIR / "prepare_jobs.json", projects.PREPARE_TIMEOUT_S)
+
+    def start(self, project_id: str, item_id: str) -> dict:
+        tree = projects.load_tree()
+        project = tree.projects.get(project_id)
+        item = project.item(item_id) if project else None
+        if item is None or item.subproject:
+            raise projects.ProjectError(f"unknown item {project_id}:{item_id}")
+        current = self.running(item.qid)
+        if current:
+            return current
+        cmd, brief = projects.prepare_command(tree, project, item)
+        env = _claude_env()
+        env["PROJECTS_ROOT"] = str(project.path.parent)
+        return self._launch(item.qid, cmd, brief, projects.WORKSPACE, env)
+
+
+class RetroJobs(BackgroundJobs):
+    """`retro.py run` for a week: collect the facts, then draft with `claude -p`."""
+
+    def __init__(self) -> None:
+        super().__init__(triage.DATA_DIR / "retro_jobs.json", retro.DRAFT_TIMEOUT_S + 300)
+
+    def start(self, week: str, redraft: bool) -> dict:
+        current = self.running(week)
+        if current:
+            return current
+        draft = retro.start_week(week, redraft=redraft)
+        cmd = [sys.executable, str(retro.TOOL), "run", week]
+        return self._launch(week, cmd, draft, retro.TOOL.parent, _claude_env())
+
+
+class MemoryReviewJobs(BackgroundJobs):
+    """`memory_review.py run`: one `claude -p` review of the memory at a time."""
+
+    KEY = "memory"
+
+    def __init__(self) -> None:
+        super().__init__(triage.DATA_DIR / "memory_review_jobs.json", memory_review.TIMEOUT_S + 60)
+        self.start_lock = threading.Lock()
+
+    def start(self) -> dict:
+        with self.start_lock:
+            current = self.running(self.KEY)
+            if current:
+                return current
+            draft = memory_review.new_draft_path()
+            cmd = [sys.executable, str(memory_review.TOOL), "run", str(draft)]
+            return self._launch(self.KEY, cmd, memory_review.published_path(draft), memory_review.TOOL.parent, _claude_env())
+
+
+class KeepAwake:
+    """Holds `caffeinate -i` while agents work, so idle sleep does not pause them.
+
+    Every minute it checks for a Claude session with an open turn, a held
+    build slot, or a running prepare or retro job. The display still sleeps; only idle
+    system sleep is prevented. `caffeinate -w` ends with this server, so a
+    killed server never leaves the machine awake.
+    """
+
+    INTERVAL_S = 60
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.reasons: list[str] = []
+        self.lock = threading.Lock()
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"active": self.proc is not None and self.proc.poll() is None, "reasons": list(self.reasons)}
+
+    def _reasons(self) -> list[str]:
+        reasons = [f"session {sid[:8]} running" for sid in review_sessions.running_sessions()]
+        reasons += [f"build {h['label']}" for h in build_slot.status()["holders"]]
+        reasons += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
+        reasons += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
+        reasons += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
+        return reasons
+
+    def check(self) -> None:
+        try:
+            reasons = self._reasons()
+        except Exception as exc:  # keep the machine awake when the check itself fails
+            reasons = [f"check failed: {exc}"]
+        with self.lock:
+            self.reasons = reasons
+            alive = self.proc is not None and self.proc.poll() is None
+            if reasons and not alive:
+                self.proc = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+                print(f"keep awake: on ({'; '.join(reasons)})", file=sys.stderr, flush=True)
+            elif not reasons and alive:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+                self.proc = None
+                print("keep awake: off", file=sys.stderr, flush=True)
+
+    def start(self) -> None:
+        def loop() -> None:
+            while True:
+                self.check()
+                time.sleep(self.INTERVAL_S)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+
+JOB = RefreshJob()
+PREPARE = PrepareJobs()
+RETRO = RetroJobs()
+MEMORY_REVIEW = MemoryReviewJobs()
+KEEP_AWAKE = KeepAwake()
+
+
+def busy_cli_jobs() -> list[str]:
+    """Work Hub jobs that run the `claude` CLI right now."""
+    busy = ["PR ranking"] if JOB.snapshot()["running"] else []
+    busy += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
+    busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
+    busy += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
+    return busy
+
+
+CLI = claude_cli.Updater(busy_cli_jobs)
+WATCHER = auto_merge.Watcher(log=lambda line: print(line, file=sys.stderr, flush=True))
+
+
+def load_done() -> dict:
+    if DONE_PATH.exists():
+        return json.loads(DONE_PATH.read_text())
+    return {}
+
+
+def save_done(done: dict) -> None:
+    triage.DATA_DIR.mkdir(exist_ok=True)
+    DONE_PATH.write_text(json.dumps(done, indent=1))
+
+
+def load_read_runs() -> dict:
+    """Read marks keyed by report path; a mark whose report is gone is dropped."""
+    try:
+        marks = json.loads(READ_RUNS_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {path: at for path, at in marks.items() if os.path.exists(path)}
+
+
+def save_read_runs(marks: dict) -> None:
+    triage.DATA_DIR.mkdir(exist_ok=True)
+    READ_RUNS_PATH.write_text(json.dumps(marks, indent=1))
+
+
+def retro_payload(week: str = "") -> dict:
+    """The Retro tab's data: one week (the current one by default), the history, and its sessions."""
+    jobs = RETRO.snapshot()
+    data = retro.overview(jobs.get)
+    if week and week != data["current"]["week"]:
+        data["shown"] = retro.week_state(week, jobs.get(week))
+    else:
+        data["shown"] = data["current"]
+    data["weeks"] = retro.weeks()
+    data["sessions"] = review_sessions.find_retro_sessions()
+    data["claude_cli"] = CLI.status()
+    return data
+
+
+def memory_review_payload() -> dict:
+    """The Toolkit tab's memory review: the latest valid review and the current run."""
+    try:
+        review = memory_review.latest()
+    except (OSError, json.JSONDecodeError, memory_review.MemoryReviewError) as exc:
+        review = {"error": str(exc)}
+    return {"review": review, "job": MEMORY_REVIEW.snapshot().get(MemoryReviewJobs.KEY)}
+
+
+def retro_reminder() -> dict:
+    """What the Projects tab's Needs you says about the retro."""
+    try:
+        data = retro.overview(RETRO.snapshot().get)
+    except retro.RetroError as exc:
+        return {"error": str(exc)}
+    current = data["current"]
+    apply_session = (review_sessions.find_retro_sessions().get(current["week"]) or {}).get("apply")
+    return {"week": current["week"], "stage": current["stage"], "remind": data["remind"],
+            "pending": current["pending"], "to_apply": current["to_apply"],
+            "apply_state": apply_session.get("state") if apply_session else None, "claude_cli": CLI.status()}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        pass
+
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict) -> None:
+        self._send(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json")
+
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host") in ALLOWED_HOSTS
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            return self._json(HTTPStatus.FORBIDDEN, {"error": "bad host"})
+        path = urlsplit(self.path).path
+        if path == "/":
+            return self._send(HTTPStatus.OK, INDEX_PATH.read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/state":
+            return self._json(
+                HTTPStatus.OK,
+                {
+                    "result": triage.load_result(),
+                    "job": JOB.snapshot(),
+                    "done": load_done(),
+                    "hidden": triage.load_hidden(),
+                    "auto_merge": auto_merge.load_state(),
+                },
+            )
+        if path == "/api/review-sessions":
+            return self._json(HTTPStatus.OK, {"sessions": review_sessions.find_review_sessions()})
+        if path == "/api/projects":
+            refresh = parse_qs(urlsplit(self.path).query).get("refresh") == ["1"]
+            try:
+                tree = projects.load_with_status(max_age_s=0 if refresh else projects.PR_CACHE_TTL_S)
+                projects.write_pages(tree)
+            except (projects.ProjectError, triage.TriageError) as exc:
+                return self._json(HTTPStatus.OK, {"error": str(exc)})
+            return self._json(
+                HTTPStatus.OK,
+                {
+                    "tree": projects.tree_json(tree),
+                    "sessions": review_sessions.find_project_sessions(),
+                    "prepare": PREPARE.snapshot(),
+                    "read_runs": sorted(load_read_runs()),
+                    "build_slots": build_slot.status(),
+                    "keep_awake": KEEP_AWAKE.snapshot(),
+                    "retro": retro_reminder(),
+                    "my_prs": {str(p["number"]): {"unanswered_threads": p.get("unanswered_threads", 0), "url": p["url"], "title": p["title"]}
+                               for p in ((triage.load_result() or {}).get("my_items") or [])},
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        if path == "/api/retro":
+            week = (parse_qs(urlsplit(self.path).query).get("week") or [""])[0]
+            try:
+                return self._json(HTTPStatus.OK, retro_payload(week))
+            except retro.RetroError as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        if path == "/api/toolkit":
+            days = (parse_qs(urlsplit(self.path).query).get("days") or [""])[0]
+            data = toolkit.inventory(days=int(days) if days.isdigit() else toolkit.USAGE_WINDOWS[-1])
+            data["memory_review"] = memory_review_payload()
+            return self._json(HTTPStatus.OK, data)
+        if path == "/api/projects/svg":
+            project_id = (parse_qs(urlsplit(self.path).query).get("id") or [""])[0]
+            try:
+                tree = projects.load_with_status()
+                project = tree.projects.get(project_id)
+                if project is None:
+                    return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown project"})
+                svg = projects.render_svg(tree, project)
+            except (projects.ProjectError, triage.TriageError) as exc:
+                return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return self._send(HTTPStatus.OK, svg.encode(), "image/svg+xml")
+        self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        if not self._host_ok() or self.headers.get(REQUEST_HEADER) != "1":
+            return self._json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad json"})
+
+        if self.path == "/api/refresh":
+            sources = ["assigned"] + (["reviewed"] if body.get("includeReviewed") else [])
+            started = JOB.start(sources, bool(body.get("forceRerank")))
+            # Recheck auto-merge now, e.g. after the laptop slept and main moved on.
+            WATCHER.wake()
+            return self._json(HTTPStatus.ACCEPTED if started else HTTPStatus.CONFLICT, JOB.snapshot())
+
+        if self.path == "/api/open":
+            url = str(body.get("url", ""))
+            if not url.startswith("https://github.com/"):
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "only GitHub URLs"})
+            subprocess.run(["open", url], check=False)
+            return self._json(HTTPStatus.OK, {})
+
+        if self.path == "/api/memory/review":
+            MEMORY_REVIEW.start()
+            return self._json(HTTPStatus.ACCEPTED, memory_review_payload())
+
+        if self.path == "/api/memory/archive":
+            files = body.get("files")
+            if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "files must be a list of names"})
+            try:
+                result = memory_review.archive(files)
+            except (memory_review.MemoryReviewError, OSError) as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self._json(HTTPStatus.OK, {**result, **memory_review_payload()})
+
+        if self.path == "/api/copy":
+            subprocess.run(["pbcopy"], input=str(body.get("text", "")), text=True, check=False)
+            return self._json(HTTPStatus.OK, {})
+
+        if self.path == "/api/done":
+            done = load_done()
+            key = str(body.get("url", ""))
+            if body.get("done"):
+                done[key] = {
+                    "head_oid": body.get("head_oid"),
+                    "at": datetime.now(timezone.utc).isoformat(),
+                }
+            else:
+                done.pop(key, None)
+            save_done(done)
+            return self._json(HTTPStatus.OK, {"done": done})
+
+        if self.path == "/api/runs/read":
+            marks = load_read_runs()
+            report = str(body.get("report", ""))
+            if body.get("read"):
+                marks[report] = datetime.now(timezone.utc).isoformat()
+            else:
+                marks.pop(report, None)
+            save_read_runs(marks)
+            return self._json(HTTPStatus.OK, {"read_runs": sorted(marks)})
+
+        if self.path == "/api/auto-merge":
+            url = str(body.get("url", ""))
+            result = triage.load_result() or {}
+            mine = {p["url"]: p for p in result.get("my_items", [])}
+            if body.get("enabled"):
+                if url not in mine:
+                    return self._json(HTTPStatus.BAD_REQUEST, {"error": "not one of my PRs"})
+                if mine[url]["unresolved_threads"]:
+                    return self._json(HTTPStatus.BAD_REQUEST, {"error": "resolve all review threads first"})
+                state = auto_merge.request(url, mine[url]["number"], mine[url]["title"])
+            else:
+                state = auto_merge.cancel(url)
+            WATCHER.wake()
+            return self._json(HTTPStatus.OK, {"auto_merge": state})
+
+        if self.path == "/api/projects/prepare":
+            try:
+                job = PREPARE.start(str(body.get("project", "")), str(body.get("item", "")))
+            except projects.ProjectError as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self._json(HTTPStatus.ACCEPTED, job)
+
+        if self.path == "/api/claude-cli/update":
+            try:
+                return self._json(HTTPStatus.ACCEPTED, {"claude_cli": CLI.start()})
+            except RuntimeError as exc:
+                return self._json(HTTPStatus.CONFLICT, {"error": str(exc), "claude_cli": CLI.status()})
+
+        if self.path in ("/api/retro/start", "/api/retro/decide", "/api/retro/close"):
+            week = str(body.get("week", ""))
+            try:
+                if self.path == "/api/retro/start":
+                    RETRO.start(week, bool(body.get("redraft")))
+                elif self.path == "/api/retro/decide":
+                    retro.decide(week, str(body.get("kind", "")), str(body.get("id", "")), body.get("value"))
+                else:
+                    retro.close(week, none_chosen=bool(body.get("none_chosen")))
+                return self._json(HTTPStatus.OK, retro_payload(week))
+            except retro.RetroError as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+        if self.path in ("/api/projects/create", "/api/projects/adopt"):
+            try:
+                if self.path == "/api/projects/create":
+                    path = projects.create_project(
+                        str(body.get("id", "")).strip(),
+                        str(body.get("title", "")).strip(),
+                        str(body.get("doc", "")).strip() or None,
+                        str(body.get("parent", "")).strip() or None,
+                    )
+                else:
+                    path = projects.adopt_suggestion(str(body.get("id", "")))
+                project_id = path.name[: -len(projects.PROJECT_SUFFIX)]
+                projects.write_pages(projects.load_with_status())
+            except (projects.ProjectError, triage.TriageError) as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self._json(HTTPStatus.OK, {"id": project_id, "path": str(path)})
+
+        if self.path == "/api/hide":
+            hidden = triage.load_hidden()
+            key = str(body.get("url", ""))
+            if body.get("hidden"):
+                hidden[key] = {"number": body.get("number"), "title": str(body.get("title", ""))}
+            else:
+                hidden.pop(key, None)
+            triage.DATA_DIR.mkdir(exist_ok=True)
+            triage.HIDDEN_PATH.write_text(json.dumps(hidden, ensure_ascii=False, indent=1))
+            return self._json(HTTPStatus.OK, {"hidden": hidden})
+
+        self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+
+def main() -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    triage.DATA_DIR.mkdir(exist_ok=True)
+    PID_PATH.write_text(str(os.getpid()))
+    WATCHER.start()
+    KEEP_AWAKE.start()
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    print(f"Work Hub at http://localhost:{PORT}  (Ctrl-C to stop)", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if PID_PATH.exists() and PID_PATH.read_text() == str(os.getpid()):
+            PID_PATH.unlink()
+
+
+if __name__ == "__main__":
+    main()

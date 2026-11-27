@@ -1,0 +1,37 @@
+{
+  "name": "pr-triage",
+  "publisher": "local",
+  "displayName": "Work Hub",
+  "description": "Status bar button that opens the local PR review queue in an editor tab, and starts its server when PRs wait on auto-merge.",
+  "version": "0.0.10",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished", "onWebviewPanel:prTriage.queue"],
+  "contributes": {
+    "commands": [
+      { "command": "prTriage.open", "title": "Open", "category": "Work Hub" },
+      { "command": "prTriage.restartServer", "title": "Restart Server", "category": "Work Hub" }
+    ],
+    "configuration": {
+      "title": "Work Hub",
+      "properties": {
+        "prTriage.toolDir": {
+          "type": "string",
+          "default": "",
+          "description": "Folder that holds server.py and config.local.json."
+        },
+        "prTriage.reviewWorkspace": {
+          "type": "string",
+          "default": "",
+          "description": "Workspace folder whose Claude Code sessions run the reviews. Empty: `workspace` in config.local.json."
+        },
+        "prTriage.python": {
+          "type": "string",
+          "default": "python3",
+          "description": "Python interpreter that runs server.py (3.9 or newer)."
+        }
+      }
+    }
+  }
+}

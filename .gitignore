@@ -1,0 +1,5 @@
+data/
+__pycache__/
+vscode-extension/*.vsix
+config.local.json
+profile.md
