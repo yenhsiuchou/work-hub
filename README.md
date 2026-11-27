@@ -21,6 +21,21 @@ keys:
 In VS Code, set `prTriage.toolDir` to this folder; the extension reads
 `config.local.json` from there.
 
+### Public-content checks
+
+`githooks/` runs `scripts/check-public-content.py` before each commit and
+push; it rejects home paths, credentials, PR numbers, commit hashes, unknown
+emails, and the private words listed in
+`~/.agent-config-local/public-content.txt` (kept outside the repository).
+Enable it once per clone:
+
+```bash
+git config core.hooksPath githooks
+```
+
+The script is a copy of the one in the agent config repository; update both
+together.
+
 ## Open
 
 Click **Work Hub** in the VS Code status bar (bottom left). The queue opens as
