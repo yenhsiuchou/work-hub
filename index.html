@@ -323,13 +323,26 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .tk-highlight { background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--s1); border-radius: 6px; padding: 7px 10px; }
 .tk-highlight b { display: block; font-size: 12.5px; }
 .tk-highlight ul { margin: 3px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.tk-memlist { --tone: var(--warn); --tone-bg: var(--warn-bg); margin-top: 10px; padding-left: 10px; border-left: 3px solid var(--tone); }
+.tk-memlist.promote { --tone: var(--high); --tone-bg: var(--high-bg); }
 .tk-moveout-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; }
-.tk-moveout-head .head-label { margin-right: 2px; }
+.tk-moveout-head .head-label { margin-right: 2px; color: var(--tone); font-weight: 600; }
+.tk-memlist .chip { background: var(--tone-bg); color: var(--tone); }
 .tk-moveout-head .chip { cursor: pointer; }
-.tk-moveout-head .chip.on { background: var(--accent); color: var(--accent-text); }
+.tk-moveout-head .chip.on { background: var(--tone); color: var(--bg); }
 .tk-moveout-head .tk-archive { margin-left: auto; }
+.tk-moveout-head .tk-archive button.primary { background: var(--tone); border-color: var(--tone); color: var(--bg); }
 .tk-moveout { font-size: 12px; }
 .tk-moveout .row { display: grid; grid-template-columns: minmax(160px, 260px) 74px 1fr 18px; gap: 10px; align-items: center; padding: 4px 6px; border-top: 1px solid var(--border); cursor: pointer; border-radius: 4px; transition: opacity .12s; }
+.tk-memlist.promote .row { grid-template-columns: minmax(160px, 240px) 54px minmax(120px, 220px) 1fr minmax(200px, max-content) 18px; }
+.tk-moveout .row.locked { cursor: default; }
+.tk-promote-state { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
+.tk-promote-state.busy { color: var(--accent); }
+.tk-promote-state.ask { color: var(--med); font-weight: 600; }
+.tk-promote-state.bad { color: var(--warn); font-weight: 600; }
+.tk-promote-state button { font-size: 11px; padding: 0 7px; }
+.tk-moveout .dest { font: 11.5px ui-monospace, Menlo, monospace; color: var(--tone); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-moveout .row.picked { background: var(--tone-bg); }
 .tk-moveout .row:hover { background: var(--panel); }
 .tk-moveout .row > * { min-width: 0; }
 .tk-moveout .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1773,12 +1786,17 @@ function retroTime(rows) {
 let toolkitData = null;
 let toolkitMoveReason = store("toolkit-move-reason") || "";
 const toolkitMoveChosen = new Set();
+let toolkitPromoteTarget = store("toolkit-promote-target") || "";
+const toolkitPromoteChosen = new Set();
+// When this page opened a promote session tab for a memory; the session counts only after Enter.
+const toolkitPromoteOpened = new Map();
 let toolkitPoll = null;
 let toolkitDays = Number(store("toolkit-days")) || 30;
 let toolkitFlow = store("toolkit-flow") || "";
 let toolkitHook = store("toolkit-hook") || "";
 const TK_USE = [["typed", "var(--s1)", "Typed"], ["auto", "var(--s2)", "Auto"]];
 const TK_REASONS = { done: "Done", course: "Course", duplicate: "Duplicate", stale: "Stale" };
+const TK_TARGETS = { hook: "Hook", rule: "Rule", skill: "Skill" };
 
 async function loadToolkit() {
   try {
@@ -1789,7 +1807,11 @@ async function loadToolkit() {
   renderToolkit();
   clearTimeout(toolkitPoll);
   const job = toolkitData.memory_review && toolkitData.memory_review.job;
-  if (job && job.status === "running" && currentTab === "toolkit") toolkitPoll = setTimeout(loadToolkit, 5000);
+  const mr = toolkitData.memory_review || {};
+  const promoting = mr.promote_job && mr.promote_job.status === "running";
+  const inSession = Object.values(mr.promote_sessions || {}).some((x) => x.state === "running" || x.state === "waiting");
+  if (currentTab === "toolkit" && ((job && job.status === "running") || promoting)) toolkitPoll = setTimeout(loadToolkit, 5000);
+  else if (currentTab === "toolkit" && (inSession || toolkitPromoteOpened.size)) toolkitPoll = setTimeout(loadToolkit, 20000);
 }
 
 function setToolkitDays(days) {
@@ -1931,6 +1953,88 @@ async function archiveMemories() {
   loadToolkit();
 }
 
+// Promotes the chosen memories: rule and skill ones in a background run, hook ones (and
+// those listed in `session`) in a Claude session the page opens with the returned prompt.
+async function promoteMemories(files, session = []) {
+  if (!files.length || toolkitBusy) return;
+  toolkitBusy = true;
+  renderToolkit();
+  const res = await post("/api/memory/promote", { files, session }).finally(() => { toolkitBusy = false; });
+  if (!res.ok) { toast(res.data.error || `Failed (${res.status})`); renderToolkit(); return; }
+  files.forEach((f) => toolkitPromoteChosen.delete(f));
+  const { prompts, background } = res.data;
+  if (prompts.length) {
+    if (IN_VSCODE && hostReady) {
+      prompts.forEach((x) => { if (startSession(x.prompt)) toolkitPromoteOpened.set(x.file, Date.now()); });
+    } else {
+      await post("/api/copy", { text: prompts.map((x) => x.prompt).join("\n\n") });
+      toast("Promote prompts copied; paste each into its own Claude session");
+    }
+  }
+  if (background.length) toast(`Promoting ${background.length} in the background${prompts.length ? `; ${prompts.length} opened in Claude` : ""}`);
+  loadToolkit();
+}
+
+// The state of one promote row: { text, cls, title, action, locked }.
+function promoteState(i, mr) {
+  const job = mr.promote_job;
+  const row = (mr.promote_outcomes || {})[i.file];
+  const resultAt = row ? Date.parse(row.at) : 0;
+  const running = job && job.status === "running" && (job.files || []).includes(i.file);
+  if (running && !(row && resultAt >= Date.parse(job.started))) {
+    return { text: `Promoting… ${ago(job.started).replace(" ago", "")}`, cls: "busy", locked: true, title: "A background Claude run is editing the agent config" };
+  }
+  const session = (mr.promote_sessions || {})[i.file];
+  const opened = toolkitPromoteOpened.get(i.file);
+  const sessionAt = session ? session.mtime * 1000 : 0;
+  const open = session ? el("button", { onclick: (ev) => { ev.stopPropagation(); sendToVSCode({ type: "openSession", sessionId: session.session_id }); toast("Opening the session…"); } }, "Open") : null;
+  // A session counts once it is newer than both the last background outcome and the tab this page opened.
+  if (session && sessionAt > resultAt && sessionAt > (opened || 0)) {
+    toolkitPromoteOpened.delete(i.file);
+    const live = session.state === "running" || session.state === "waiting";
+    const label = { running: "In session…", waiting: "Waiting for you", interrupted: "Session interrupted", closed: "Session ended, kept" }[session.state] || session.state;
+    return { text: label, cls: session.state === "running" ? "busy" : session.state === "waiting" ? "ask" : "", locked: live,
+      title: session.state === "closed" ? "The session ended without archiving this memory" : `Claude session ${session.session_id}`, action: open };
+  }
+  if (opened && Date.now() - opened < LAUNCH_PENDING_MS) return { text: "Opened — press Enter", cls: "ask", locked: true, title: "A Claude tab with the promote prompt is open; press Enter there to start" };
+  toolkitPromoteOpened.delete(i.file);
+  if (row && row.outcome === "needs_decision") {
+    return { text: "Needs you", cls: "ask", title: row.note,
+      action: el("button", { onclick: (ev) => { ev.stopPropagation(); promoteMemories([i.file], [i.file]); } }, "Decide in Claude") };
+  }
+  if (row && row.outcome === "failed") return { text: "Failed", cls: "bad", title: row.note };
+  if (row && row.outcome === "committed") return { text: "Committed, not archived", cls: "bad", locked: true, title: row.note };
+  return null;
+}
+
+// One suggestion list of the memory review. Clicking a row chooses it; Apply acts on the chosen rows.
+// kind.key names the entry field the chips filter on; kind.columns renders the cells after the title and chip.
+function tkMemoryList(items, kind, titles, paths) {
+  const listed = new Set(items.map((i) => i.file));
+  [...kind.chosen].filter((f) => !listed.has(f) || (kind.locked && kind.locked(items.find((i) => i.file === f)))).forEach((f) => kind.chosen.delete(f));
+  const counts = Object.fromEntries(Object.keys(kind.labels).map((k) => [k, items.filter((i) => i[kind.key] === k).length]));
+  const filter = counts[kind.filter] ? kind.filter : "";
+  const shown = items.filter((i) => !filter || i[kind.key] === filter);
+  const toggle = (file) => { kind.chosen.has(file) ? kind.chosen.delete(file) : kind.chosen.add(file); renderToolkit(); };
+  const head = el("div", { class: "tk-moveout-head" },
+    el("span", { class: "head-label", title: kind.hint }, `${kind.label} ${items.length}`),
+    Object.entries(kind.labels).filter(([k]) => counts[k]).map(([k, label]) =>
+      el("span", { class: `chip${filter === k ? " on" : ""}`, onclick: () => kind.pickFilter(filter === k ? "" : k) }, `${label} ${counts[k]}`)),
+    kind.chosen.size ? el("span", { class: "tk-archive" },
+      el("button", { onclick: () => { kind.chosen.clear(); renderToolkit(); } }, "Clear"), " ",
+      el("button", { class: "primary", ...(toolkitBusy ? { disabled: "" } : {}), onclick: kind.apply }, kind.applyLabel(kind.chosen.size))) : null);
+  const rows = el("div", { class: "tk-moveout" }, shown.map((i) => {
+    const locked = kind.locked && kind.locked(i);
+    return el("div", {
+      class: `row${kind.chosen.has(i.file) ? ` ${kind.chosenClass}` : ""}${locked ? " locked" : ""}`, onclick: () => { if (!locked) toggle(i.file); }, title: kind.tooltip(i) },
+    el("span", { class: "title" }, titles[i.file] || i.file),
+    el("span", { class: "chip" }, kind.labels[i[kind.key]]),
+    ...kind.columns(i),
+    el("span", { class: "open", title: "Open the memory", onclick: (ev) => { ev.stopPropagation(); openDoc(paths[i.file]); } }, "↗"));
+  }));
+  return el("div", { class: `tk-memlist ${kind.className}` }, head, items.length ? rows : el("div", { class: "empty-small" }, kind.empty));
+}
+
 function tkMemory(d) {
   const m = d.memory;
   if (!m || m.error) return tkPanel("Memory", null, tkError(m));
@@ -1939,38 +2043,49 @@ function tkMemory(d) {
   const titles = Object.fromEntries(m.items.map((i) => [i.path.split("/").pop(), i.title]));
   const paths = Object.fromEntries(m.items.map((i) => [i.path.split("/").pop(), i.path]));
   const action = el("button", { class: "tk-act primary", ...(running || toolkitBusy ? { disabled: "" } : {}), onclick: startMemoryReview,
-    title: "Run Claude over every memory: highlights and what to move out" },
+    title: "Run Claude over every memory: highlights, what to move out, and what to promote to a hook, rule, or skill" },
     running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : review ? "Review again" : "Review");
   const title = el("span", {}, el("span", { class: "tk-link", title: "Open MEMORY.md", onclick: () => openDoc(m.path) }, "Memory"), action);
   const note = review && !review.error ? `reviewed ${ago(review.generated_at)}` : null;
   const failed = job && job.status === "failed" ? el("div", { class: "tk-error" }, `Last review failed: ${job.message}`) : null;
   if (!review || review.error) {
     return tkPanel(title, null, failed, review && review.error ? el("div", { class: "tk-error" }, review.error)
-      : el("div", { class: "empty-small" }, running ? "Claude is reading every memory; this takes a few minutes." : "Press Review for highlights and the memories worth moving out."));
+      : el("div", { class: "empty-small" }, running ? "Claude is reading every memory; this takes a few minutes." : "Press Review for highlights, the memories worth moving out, and the ones worth promoting."));
   }
   const highlights = el("div", { class: "tk-highlights" }, review.highlights.map((h) =>
     el("div", { class: "tk-highlight", title: (h.files || []).map((f) => titles[f] || f).join("\n") },
       el("b", {}, h.title), el("ul", {}, (h.bullets || [h.detail]).filter(Boolean).map((b) => el("li", {}, b))))));
-  const counts = Object.fromEntries(Object.keys(TK_REASONS).map((r) => [r, review.move_out.filter((i) => i.reason === r).length]));
-  const reason = counts[toolkitMoveReason] ? toolkitMoveReason : "";
-  const shown = review.move_out.filter((i) => !reason || i.reason === reason);
-  const pickReason = (r) => { toolkitMoveReason = toolkitMoveReason === r ? "" : r; store("toolkit-move-reason", toolkitMoveReason); renderToolkit(); };
-  const toggle = (file) => { toolkitMoveChosen.has(file) ? toolkitMoveChosen.delete(file) : toolkitMoveChosen.add(file); renderToolkit(); };
-  const head = el("div", { class: "tk-moveout-head" },
-    el("span", { class: "head-label", title: "Click a memory to strike it out; Apply archives the struck ones" }, `Move out ${review.move_out.length}`),
-    Object.entries(TK_REASONS).filter(([r]) => counts[r]).map(([r, label]) =>
-      el("span", { class: `chip${reason === r ? " on" : ""}`, onclick: () => pickReason(r) }, `${label} ${counts[r]}`)),
-    toolkitMoveChosen.size ? el("span", { class: "tk-archive" },
-      el("button", { onclick: () => { toolkitMoveChosen.clear(); renderToolkit(); } }, "Clear"), " ",
-      el("button", { class: "primary", ...(toolkitBusy ? { disabled: "" } : {}), onclick: archiveMemories }, `Apply: archive ${toolkitMoveChosen.size}`)) : null);
-  const rows = el("div", { class: "tk-moveout" }, shown.map((i) => el("div", {
-      class: `row${toolkitMoveChosen.has(i.file) ? " struck" : ""}`, onclick: () => toggle(i.file),
-      title: [i.why, i.evidence && `Evidence: ${i.evidence}`, i.keep_elsewhere && `Lasting content: ${i.keep_elsewhere}`].filter(Boolean).join("\n\n") },
-    el("span", { class: "title" }, titles[i.file] || i.file),
-    el("span", { class: "chip" }, TK_REASONS[i.reason]),
-    el("span", { class: "why" }, i.why),
-    el("span", { class: "open", title: "Open the memory", onclick: (ev) => { ev.stopPropagation(); openDoc(paths[i.file]); } }, "↗"))));
-  return tkPanel(title, note, failed, highlights, review.move_out.length ? [head, rows] : el("div", { class: "empty-small" }, "Nothing to move out."));
+  const moveOut = tkMemoryList(review.move_out, {
+    className: "moveout", label: "Move out", key: "reason", labels: TK_REASONS, chosen: toolkitMoveChosen, chosenClass: "struck",
+    filter: toolkitMoveReason, pickFilter: (r) => { toolkitMoveReason = r; store("toolkit-move-reason", r); renderToolkit(); },
+    hint: "Click a memory to strike it out; Apply archives the struck ones",
+    apply: archiveMemories, applyLabel: (n) => `Apply: archive ${n}`, empty: "Nothing to move out.",
+    tooltip: (i) => [i.why, i.evidence && `Evidence: ${i.evidence}`, i.keep_elsewhere && `Lasting content: ${i.keep_elsewhere}`].filter(Boolean).join("\n\n"),
+    columns: (i) => [el("span", { class: "why" }, i.why)],
+  }, titles, paths);
+  const mr = d.memory_review || {};
+  const states = Object.fromEntries((review.promote || []).map((i) => [i.file, promoteState(i, mr)]));
+  const pj = mr.promote_job;
+  const pr = mr.promote_result;
+  const prFresh = pr && !pr.read_error && pj && Date.parse(pr.started) >= Date.parse(pj.started);
+  const promoteError = pr && pr.read_error ? `Cannot read the last promotion: ${pr.read_error}`
+    : prFresh && pr.error ? `Last promotion failed: ${pr.error}`
+    : pj && pj.status === "failed" && !prFresh ? `Last promotion failed: ${pj.message}` : "";
+  const promoteFailed = promoteError ? el("div", { class: "tk-error" }, promoteError) : null;
+  const promote = tkMemoryList(review.promote || [], {
+    className: "promote", label: "Promote", key: "target", labels: TK_TARGETS, chosen: toolkitPromoteChosen, chosenClass: "picked",
+    filter: toolkitPromoteTarget, pickFilter: (t) => { toolkitPromoteTarget = t; store("toolkit-promote-target", t); renderToolkit(); },
+    hint: "Memories that should become a hook, a rule, or part of a skill. Click to choose. Apply promotes rules and skills in the background (one commit each) and opens a Claude session for hooks; a memory is archived once its change lands",
+    apply: () => promoteMemories([...toolkitPromoteChosen]), applyLabel: (n) => `Apply: promote ${n}`, empty: "Nothing to promote.",
+    locked: (i) => Boolean(states[i.file] && states[i.file].locked),
+    tooltip: (i) => [`${i.change}`, `Why: ${i.why}`, i.evidence && `Evidence: ${i.evidence}`].filter(Boolean).join("\n\n"),
+    columns: (i) => {
+      const st = states[i.file];
+      return [el("span", { class: "dest", title: i.destination }, i.destination), el("span", { class: "why" }, i.change),
+        el("span", { class: `tk-promote-state ${st ? st.cls : ""}`, title: st ? st.title || "" : "" }, st ? [st.text, st.action] : null)];
+    },
+  }, titles, paths);
+  return tkPanel(title, note, failed, highlights, promoteFailed, promote, moveOut);
 }
 
 // Renders a docstring's paragraphs, Markdown tables, and `code` spans.

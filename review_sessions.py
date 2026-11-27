@@ -10,7 +10,9 @@ keeps a byte offset per file and reads only what was appended since.
 A project session carries a tag in a typed message: `[project:<id> manager]`,
 `[project:<id> design]`, or `[project:<id> item:<item-id>]`. The Projects page
 puts the tag in the prompt it pre-fills. A retro session carries
-`[retro:<week> apply]` or `[retro:<week> discuss]`, from the Retro tab.
+`[retro:<week> apply]` or `[retro:<week> discuss]`, from the Retro tab. A
+memory promote session carries `[memory-promote:<memory file>]` once per
+memory, from the Toolkit tab.
 """
 
 from __future__ import annotations
@@ -35,8 +37,10 @@ PROJECT_MARKER = "[project:"
 PROJECT_REF = re.compile(r"\[project:([A-Za-z0-9._-]+)\s+(manager|design|item:([A-Za-z0-9._-]+))\]")
 RETRO_MARKER = "[retro:"
 RETRO_REF = re.compile(r"\[retro:(\d{4}-W\d{2})\s+(apply|discuss)\]")
+MEMORY_MARKER = "[memory-promote:"
+MEMORY_REF = re.compile(r"\[memory-promote:([A-Za-z0-9._-]+\.md)\]")
 # Bumped when the index layout changes; a mismatched index is rebuilt from scratch.
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 IDE_CONTEXT = re.compile(r"<(ide_[a-z_]+)>.*?</\1>", re.S)
 
 _lock = threading.Lock()
@@ -70,8 +74,9 @@ def _scan_new_bytes(path: Path, record: dict) -> None:
     size = path.stat().st_size
     record.setdefault("projects", [])
     record.setdefault("retros", [])
+    record.setdefault("memories", [])
     if size < record["offset"]:
-        record.update(offset=0, prs={}, projects=[], retros=[])
+        record.update(offset=0, prs={}, projects=[], retros=[], memories=[])
     if size == record["offset"]:
         return
     with path.open("rb") as fh:
@@ -81,8 +86,9 @@ def _scan_new_bytes(path: Path, record: dict) -> None:
     prs = {marker: set(record["prs"].get(marker, [])) for marker in MARKERS}
     projects = {tuple(tag) for tag in record["projects"]}
     retros = {tuple(tag) for tag in record["retros"]}
+    memories = set(record["memories"])
     for line in chunk[:end].splitlines():
-        if not any(marker.encode() in line for marker in MARKERS + (PROJECT_MARKER, RETRO_MARKER)):
+        if not any(marker.encode() in line for marker in MARKERS + (PROJECT_MARKER, RETRO_MARKER, MEMORY_MARKER)):
             continue
         try:
             text = _typed_text(json.loads(line))
@@ -92,6 +98,7 @@ def _scan_new_bytes(path: Path, record: dict) -> None:
             project_id, role, item_id = match.groups()
             projects.add((project_id, f"item:{item_id}" if item_id else role))
         retros.update(RETRO_REF.findall(text))
+        memories.update(MEMORY_REF.findall(text))
         refs = set(PR_REF.findall(text))
         if len(refs) != 1:
             continue
@@ -103,6 +110,7 @@ def _scan_new_bytes(path: Path, record: dict) -> None:
     record["prs"] = {marker: sorted(numbers) for marker, numbers in prs.items() if numbers}
     record["projects"] = sorted([list(tag) for tag in projects])
     record["retros"] = sorted([list(tag) for tag in retros])
+    record["memories"] = sorted(memories)
 
 
 def _scan_index() -> dict[str, dict]:
@@ -272,6 +280,20 @@ def find_retro_sessions() -> dict[str, dict]:
     for roles in found.values():
         for slot in roles.values():
             slot["state"] = session_state(slot["session_id"], alive, dead, unmapped)
+    return found
+
+
+def find_memory_sessions() -> dict[str, dict]:
+    """Map each memory file to the newest session that promotes it."""
+    found: dict[str, dict] = {}
+    for name, record in _scan_index().items():
+        for memory in record.get("memories", []):
+            best = found.get(memory)
+            if best is None or record["mtime"] > best["mtime"]:
+                found[memory] = {"session_id": name[: -len(".jsonl")], "mtime": record["mtime"]}
+    alive, dead, unmapped = _alive_sessions()
+    for slot in found.values():
+        slot["state"] = session_state(slot["session_id"], alive, dead, unmapped)
     return found
 
 

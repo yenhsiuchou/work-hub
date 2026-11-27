@@ -233,6 +233,31 @@ class MemoryReviewJobs(BackgroundJobs):
             return self._launch(self.KEY, cmd, memory_review.published_path(draft), memory_review.TOOL.parent, _claude_env())
 
 
+class PromoteJobs(BackgroundJobs):
+    """`memory_review.py promote`: one background promotion of rule and skill memories at a time."""
+
+    KEY = "promote"
+
+    def __init__(self) -> None:
+        super().__init__(triage.DATA_DIR / "promote_jobs.json", memory_review.PROMOTE_JOB_TIMEOUT_S)
+        self.start_lock = threading.Lock()
+
+    def start(self, files: list[str]) -> dict:
+        with self.start_lock:
+            if self.running(self.KEY):
+                raise memory_review.MemoryReviewError("a promotion is already running; wait for it to finish")
+            if len(files) > memory_review.PROMOTE_MAX_FILES:
+                raise memory_review.MemoryReviewError(f"promote at most {memory_review.PROMOTE_MAX_FILES} rule and skill memories at a time")
+            result = memory_review.new_promote_path()
+            cmd = [sys.executable, str(memory_review.TOOL), "promote", str(result), *files]
+            job = self._launch(self.KEY, cmd, result, memory_review.TOOL.parent, _claude_env())
+            with self.lock:
+                jobs = self._load()
+                jobs[self.KEY]["files"] = files
+                self._save(jobs)
+            return {**job, "files": files}
+
+
 class KeepAwake:
     """Holds `caffeinate -i` while agents work, so idle sleep does not pause them.
 
@@ -259,6 +284,7 @@ class KeepAwake:
         reasons += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
         reasons += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
         reasons += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
+        reasons += ["memory promote"] if PROMOTE.running(PromoteJobs.KEY) else []
         return reasons
 
     def check(self) -> None:
@@ -295,6 +321,7 @@ JOB = RefreshJob()
 PREPARE = PrepareJobs()
 RETRO = RetroJobs()
 MEMORY_REVIEW = MemoryReviewJobs()
+PROMOTE = PromoteJobs()
 KEEP_AWAKE = KeepAwake()
 
 
@@ -304,6 +331,7 @@ def busy_cli_jobs() -> list[str]:
     busy += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
     busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
     busy += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
+    busy += ["memory promote"] if PROMOTE.running(PromoteJobs.KEY) else []
     return busy
 
 
@@ -351,12 +379,28 @@ def retro_payload(week: str = "") -> dict:
 
 
 def memory_review_payload() -> dict:
-    """The Toolkit tab's memory review: the latest valid review and the current run."""
+    """The Toolkit tab's memory review: the latest valid review, the current run, and promote status."""
     try:
         review = memory_review.latest()
     except (OSError, json.JSONDecodeError, memory_review.MemoryReviewError) as exc:
         review = {"error": str(exc)}
-    return {"review": review, "job": MEMORY_REVIEW.snapshot().get(MemoryReviewJobs.KEY)}
+    try:
+        promote_result = memory_review.latest_promote()
+    except OSError as exc:
+        promote_result = {"read_error": str(exc)}
+    return {"review": review, "job": MEMORY_REVIEW.snapshot().get(MemoryReviewJobs.KEY),
+            "promote_job": PROMOTE.snapshot().get(PromoteJobs.KEY), "promote_result": promote_result,
+            "promote_outcomes": memory_review.promote_outcomes(),
+            "promote_sessions": _memory_sessions()}
+
+
+def _memory_sessions() -> dict:
+    """The promote sessions by memory file; empty when the session index cannot be read."""
+    try:
+        return review_sessions.find_memory_sessions()
+    except (OSError, ValueError) as exc:
+        print(f"memory sessions: {exc}", file=sys.stderr, flush=True)
+        return {}
 
 
 def retro_reminder() -> dict:
@@ -491,6 +535,31 @@ class Handler(BaseHTTPRequestHandler):
             except (memory_review.MemoryReviewError, OSError) as exc:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return self._json(HTTPStatus.OK, {**result, **memory_review_payload()})
+
+        if self.path == "/api/memory/promote":
+            # Rule and skill changes to AGENTS.md or skills/ go to the background job; the
+            # rest, and any memory listed in `session`, each get an interactive session prompt.
+            files, session = body.get("files"), body.get("session", [])
+            if (not isinstance(files, list) or not all(isinstance(f, str) for f in files)
+                    or not isinstance(session, list) or not all(isinstance(f, str) for f in session)):
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "files and session must be lists of names"})
+            try:
+                entries = memory_review.promote_entries(files)
+                job_now = PROMOTE.running(PromoteJobs.KEY)
+                in_job = [f for f in files if job_now and f in job_now.get("files", [])]
+                live = [f for f, x in _memory_sessions().items() if f in files and x.get("state") in ("running", "waiting")]
+                if in_job or live:
+                    raise memory_review.MemoryReviewError(
+                        f"already being promoted: {', '.join(in_job + live)}; wait for it, or open its session")
+                interactive = [e["file"] for e in entries if not memory_review.runs_in_background(e) or e["file"] in session]
+                background = [e["file"] for e in entries if e["file"] not in interactive]
+                # One session per memory: each is reviewed, approved, and archived on its own.
+                prompts = [{"file": f, "prompt": memory_review.promote_prompt([f])} for f in interactive]
+                job = PROMOTE.start(background) if background else None
+            except (memory_review.MemoryReviewError, OSError, json.JSONDecodeError) as exc:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self._json(HTTPStatus.OK, {"job": job, "prompts": prompts, "background": background,
+                                              "interactive": interactive, **memory_review_payload()})
 
         if self.path == "/api/copy":
             subprocess.run(["pbcopy"], input=str(body.get("text", "")), text=True, check=False)

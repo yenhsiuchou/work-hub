@@ -316,7 +316,25 @@ reads it from the source files on each load, so it cannot drift from them:
   only in the evidence. Click a memory to strike it out, and click again to
   keep it; **Apply** moves the struck ones to
   `<notes_root>/memory-archive/<date>/` and removes their `MEMORY.md`
-  lines. To restore one, move it back and add its line again. Reviews are kept
+  lines. To restore one, move it back and add its line again.
+  Above them, in green, are the memories worth promoting into the agent
+  config: a hook (a tool call shows when the rule applies), a rule in
+  `AGENTS.md` (it holds in every session), or a step in a skill. Each row
+  names the destination and the change. Click rows to choose them; **Apply**
+  promotes rule and skill memories in the background (`memory_review.py
+  promote`: one `claude -p` per memory, which edits a scratch git worktree of
+  the config; Work Hub commits that change and cherry-picks it onto the
+  config checkout, so uncommitted work there is never swept in or reverted,
+  and archives the memory once the commit lands) and opens one
+  Claude session per memory for the rest: hooks, which the session asks about
+  before writing, and changes outside `AGENTS.md` and `skills/`, such as a
+  team-owned project rule. The session prompt is one short line that names an
+  instructions file under `data/memory_review/` (a new Claude tab takes at
+  most 1000 characters) and tags the memory `[memory-promote:<file>]`, so the row shows
+  the session's state with an **Open** button. A background run that finds a
+  conflict leaves the memory with **Needs you**; **Decide in Claude** opens a
+  session with its question. Outside VS Code, the session prompt is copied
+  instead. A memory is in at most one of the two lists. Reviews are kept
   in `data/memory_review/`; the page shows the newest one that still
   validates.
 
