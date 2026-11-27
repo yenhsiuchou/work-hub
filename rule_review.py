@@ -6,16 +6,21 @@ runs only when the user presses Review rules.
 
     run       one `claude -p` run reads a snapshot of every rule
               (rules-<stamp>.json) and writes draft-<stamp>.json with at most
-              MAX_PROPOSALS rules to retire; `run` checks that each one is
-              eligible, copies the rule's text into the entry, and renames
-              the draft to review-<stamp>.json, so a review file exists only
-              when it is valid
+              MAX_PROPOSALS rules to retire and a one-line Chinese summary of
+              each rule that has none yet; `run` checks that each proposal is
+              eligible, copies the rule's text into it, merges the summaries
+              into summaries.json, and renames the draft to
+              review-<stamp>.json, so a review file exists only when it is
+              valid
+    outline   AGENTS.md's sections with each rule and its summary, read on
+              every request, so it always matches the file
     retire    deletes each chosen rule from AGENTS.md, one commit each, then
               appends its text and the reason to the rule archive
 
 A rule's id hashes its section and text, so a rule edited since is a new
-rule. A rule is eligible once its lines have not changed for PROTECTION
-(`git blame`). A rule the user leaves unchosen stays and may be proposed
+rule, and its summary is written again by the next review. A rule is
+eligible once its lines have not changed for PROTECTION (`git blame -M`, so
+moving a rule within the file is not a change). A rule the user leaves unchosen stays and may be proposed
 again by a later review. The page shows the latest review without the
 entries that are no longer in AGENTS.md.
 
@@ -30,6 +35,7 @@ call of a few seconds.
 CLI:
     python3 rule_review.py run <draft path>   run claude, validate, publish
     python3 rule_review.py latest              print the latest review
+    python3 rule_review.py outline             print the sections, rules, and summaries
     python3 rule_review.py retire <id>...      retire rules of the latest review
 """
 
@@ -58,6 +64,8 @@ TIMEOUT_S = 1200
 PROTECTION = timedelta(weeks=2)
 MAX_PROPOSALS = 3
 CATEGORIES = ("subsumed", "model-default", "obsolete", "too-specific")
+SUMMARIES_FILE = REVIEW_DIR / "summaries.json"
+SUMMARY_MAX_CHARS = 60
 REVIEW_NAME = re.compile(r"review-(\d{8}T\d{6}Z)\.json$")
 # A PR or issue number, or a commit hash; the page text must not need them.
 REFERENCE_NUMBER = re.compile(r"#\d+|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
@@ -119,7 +127,7 @@ def _git(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
 
 def _blame() -> dict[int, tuple[datetime, str]]:
     """Each line's last change: its author time and its commit subject. Uncommitted lines get the current time."""
-    proc = _git("blame", "--line-porcelain", "--", RULES_FILE.name)
+    proc = _git("blame", "-M", "--line-porcelain", "--", RULES_FILE.name)
     if proc.returncode != 0:
         raise RuleReviewError(f"git blame {RULES_FILE.name}: {proc.stderr.strip()[:300]}")
     lines: dict[int, tuple[datetime, str]] = {}
@@ -136,16 +144,33 @@ def _blame() -> dict[int, tuple[datetime, str]]:
     return lines
 
 
+def summaries() -> dict[str, str]:
+    data = state_files.read_json(SUMMARIES_FILE, {})
+    return {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+def outline() -> list[dict]:
+    """AGENTS.md's sections in file order, each with its rules and their summaries."""
+    known = summaries()
+    sections: list[dict] = []
+    for r in parse_rules(RULES_FILE.read_text(encoding="utf-8")):
+        if not sections or sections[-1]["title"] != r["section"]:
+            sections.append({"title": r["section"], "rules": []})
+        sections[-1]["rules"].append({"id": r["id"], "text": r["text"], "summary": known.get(r["id"])})
+    return sections
+
+
 def collect_rules(now: datetime | None = None) -> list[dict]:
-    """Every rule with its last change and whether a review may propose retiring it."""
+    """Every rule with its last change, its summary, and whether a review may propose retiring it."""
     now = now or datetime.now(timezone.utc)
     blame = _blame()
+    known = summaries()
     out = []
     for r in parse_rules(RULES_FILE.read_text(encoding="utf-8")):
         changes = [blame[n] for n in range(r["start"], r["end"] + 1) if n in blame]
         moment, subject = max(changes, key=lambda c: c[0]) if changes else (now, "")
         out.append({"id": r["id"], "section": r["section"], "text": r["text"],
-                    "changed": moment.isoformat(), "changed_by": subject,
+                    "changed": moment.isoformat(), "changed_by": subject, "summary": known.get(r["id"]),
                     "eligible": moment <= now - PROTECTION})
     return out
 
@@ -173,7 +198,7 @@ a non-interactive run started from the Work Hub Toolkit tab: nobody will answer
 questions, and you must not change any file except the one you write.
 
 {snapshot} lists every rule of {RULES_FILE}: its id, section, text, last
-change, and whether it is eligible. Read every entry, eligible or not, since
+change, summary, and whether it is eligible. Read every entry, eligible or not, since
 one rule can make another unneeded. Also read the skills under
 {settings.AGENT_CONFIG_ROOT}/skills (each SKILL.md's description is loaded in
 every session), the hooks under {settings.AGENT_CONFIG_ROOT}/hooks, and recent
@@ -187,8 +212,13 @@ Write {draft} with this shape, and nothing else in it:
       "category": "subsumed|model-default|obsolete|too-specific",
       "reason": "<one or two sentences in Chinese, technical terms in English: what makes the rule unneeded>",
       "evidence": "<the skill, hook, or rule that covers it, or what the transcripts show>"}}
-  ]
+  ],
+  "summaries": {{"<id of each rule whose summary is null>": "<one line in Chinese, technical terms in English, at most {SUMMARY_MAX_CHARS} characters: what the rule makes the agent do>"}}
 }}
+
+Write a summary for every rule whose "summary" is null, and only for those.
+A summary says the behavior, not the wording: "design review 一律用
+system-design-review，PR 也一樣", not "關於 review 的規則".
 
 Propose 0 to {MAX_PROPOSALS} rules, each with "eligible": true, and only when
 one category holds:
@@ -205,8 +235,8 @@ Do not propose a rule that guards against an irreversible or outward-facing
 mistake (a push, a post, a deleted file) unless something that enforces it
 subsumes it. An empty "retire" is a normal outcome.
 
-"reason" must read on its own: never name a PR, issue, or commit number or
-hash. Put those only in "evidence".
+"reason" and summaries must read on their own: never name a PR, issue, or
+commit number or hash. Put those only in "evidence".
 
 End with the path you wrote, or with what stopped you."""
 
@@ -235,6 +265,12 @@ def validate(review) -> None:
         if item["id"] in seen:
             raise RuleReviewError(f"the review names {item['id']} twice")
         seen.add(item["id"])
+    texts = review.get("summaries", {})
+    if not isinstance(texts, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in texts.items()):
+        raise RuleReviewError("summaries must map rule ids to text")
+    for text in texts.values():
+        if len(text) > SUMMARY_MAX_CHARS * 2 or REFERENCE_NUMBER.search(text):
+            raise RuleReviewError(f"bad summary: {text!r}")
 
 
 def _attach_rules(review, rules: list[dict]) -> None:
@@ -268,17 +304,46 @@ def run(draft: Path) -> int:
             return proc.returncode
         try:
             review = json.loads(draft.read_text(encoding="utf-8"))
+            if isinstance(review, dict):
+                review["summaries"] = _usable_summaries(review.get("summaries"), {r["id"] for r in rules})
             _attach_rules(review, rules)
             validate(review)
         except (OSError, json.JSONDecodeError, RuleReviewError) as exc:
             print(f"{draft.name} is invalid: {exc}", flush=True)
             return 1
+        _merge_summaries(review.pop("summaries", {}))
         review["generated_at"] = datetime.now(timezone.utc).isoformat()
         state_files.write_json(published_path(draft), review, ensure_ascii=False, indent=1)
         draft.unlink()
         return 0
     finally:
         snapshot.unlink(missing_ok=True)
+
+
+def _usable_summaries(raw, ids: set[str]) -> dict[str, str]:
+    """The summaries that name a rule of the snapshot and pass the text checks; the rest are dropped
+    with a note, so one bad summary does not discard the review."""
+    if not isinstance(raw, dict):
+        if raw is not None:
+            print("summaries is not an object; dropped", flush=True)
+        return {}
+    good = {}
+    for key, text in raw.items():
+        if (key in ids and isinstance(text, str) and text.strip()
+                and len(text) <= SUMMARY_MAX_CHARS * 2 and not REFERENCE_NUMBER.search(text)):
+            good[key] = text.strip()
+        else:
+            print(f"summary for {key!r} dropped: {text!r}"[:300], flush=True)
+    return good
+
+
+def _merge_summaries(new: dict[str, str]) -> None:
+    """Add the new summaries and drop those of rules no longer in AGENTS.md."""
+    def action():
+        present = {r["id"] for r in parse_rules(RULES_FILE.read_text(encoding="utf-8"))}
+        merged = {k: v for k, v in {**summaries(), **new}.items() if k in present}
+        state_files.write_json(SUMMARIES_FILE, merged, ensure_ascii=False, indent=1)
+    _locked(action)
 
 
 def latest() -> dict | None:
@@ -396,6 +461,10 @@ def main(argv: list[str]) -> int:
     try:
         if len(argv) == 2 and argv[0] == "run":
             return run(Path(argv[1]))
+        if argv == ["outline"]:
+            json.dump(outline(), sys.stdout, ensure_ascii=False, indent=1)
+            print()
+            return 0
         if argv == ["latest"]:
             json.dump(latest(), sys.stdout, ensure_ascii=False, indent=1)
             print()

@@ -309,21 +309,28 @@ reads it from the source files on each load, so it cannot drift from them:
 - **Hooks**: `ai-agent-config/claude/settings-hooks.json` by event; a red
   border means the command is not in `~/.claude/settings.json` or the script
   is not linked. Click a hook for its event, command, and the full docstring.
-- **Global rules**: **Review** runs `rule_review.py`, one `claude -p` pass over
-  the top-level bullets of the agent config's `AGENTS.md`, in the background.
-  It proposes up to 3 rules to retire, each with a category (subsumed, model
-  default, obsolete, too specific), a reason, and the evidence in its
-  tooltip. A rule is proposed only when its lines have not changed for 2
-  weeks (`git blame`); `run` rejects any other. A
-  rule's id hashes its section and text, so editing a rule makes it a new
-  rule. Click rows to choose them. **Retire** deletes each one from
-  `AGENTS.md` in its own commit (the message holds the rule text; nothing is
-  pushed) and appends its text and reason to
+- **Global rules**: an outline of the agent config's `AGENTS.md`: one card
+  per section with its rule count, one line per rule. The outline is parsed
+  from the file on every request, so it always matches it. **Review** runs
+  `rule_review.py`, one `claude -p` pass in the background, which writes a
+  one-line Chinese summary of each rule that has none yet (kept in
+  `data/rule_review/summaries.json` by rule id; a rule without one shows its
+  text in italics; a summary that fails the checks is dropped, not the whole
+  review) and proposes up to 3 rules to retire, each with a
+  category (subsumed, model default, obsolete, too specific), a reason, and
+  the evidence. A rule is proposed only when its lines have not changed for 2
+  weeks (`git blame -M`, so moving a rule within the file is not a change);
+  `run` rejects any other. A rule's id hashes its section and text, so
+  editing a rule, or renaming its section, makes it a new rule that the next
+  review summarizes again. Proposed rules are marked in red in their card,
+  with the reason in the tooltip; click one to choose it. **Retire** deletes
+  each chosen rule from `AGENTS.md` in its own commit (the message holds the
+  rule text; nothing is pushed) and appends its text and reason to
   `<notes_root>/rule-archive/<date>.md`, so you can add it back by hand. It
   refuses while `AGENTS.md` has uncommitted changes, and it runs git on the
   request thread, which takes a few seconds. A rule you leave unchosen stays,
-  and a later review may propose it again. The page shows the newest review
-  without the rules already retired. Reviews are kept in `data/rule_review/`.
+  and a later review may propose it again. Reviews are kept in
+  `data/rule_review/`.
 - **Memory**: **Review** runs `memory_review.py`, one `claude -p` pass over
   every memory of the review workspace, in the background. It shows 5-8
   highlights as short bullets, and the memories worth moving out, each with a

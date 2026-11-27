@@ -421,9 +421,13 @@ def rule_review_payload() -> dict:
     """The Toolkit tab's rule review: the latest valid review and the current run."""
     try:
         review = rule_review.latest()
-    except (OSError, json.JSONDecodeError, rule_review.RuleReviewError) as exc:
+    except (OSError, ValueError, rule_review.RuleReviewError) as exc:
         review = {"error": str(exc)}
-    return {"review": review, "job": RULE_REVIEW.snapshot().get(RuleReviewJobs.KEY),
+    try:
+        sections = rule_review.outline()
+    except (OSError, ValueError) as exc:
+        sections = {"error": f"{type(exc).__name__}: {exc}"}
+    return {"review": review, "outline": sections, "job": RULE_REVIEW.snapshot().get(RuleReviewJobs.KEY),
             "protection_days": rule_review.PROTECTION.days}
 
 

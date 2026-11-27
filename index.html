@@ -338,7 +338,11 @@ h2 .caret { display: inline-block; width: 1.1em; }
 #hover-tip { position: fixed; z-index: 1000; max-width: min(520px, calc(100vw - 16px)); padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--panel); color: var(--text); font-size: 12px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere;
   box-shadow: 0 4px 14px rgba(0, 0, 0, .18); display: none; pointer-events: none; }
-.tk-memlist.rules .row { grid-template-columns: minmax(200px, 1fr) 96px minmax(90px, 150px) minmax(160px, 1fr); }
+.tk-rules li.raw { font-style: italic; }
+.tk-rules li.proposed { color: var(--warn); cursor: pointer; }
+.tk-rules li.proposed .chip { background: var(--warn-bg); color: var(--warn); }
+.tk-rules li.proposed.struck { text-decoration: line-through; opacity: .5; }
+.tk-rules-bar { --tone: var(--warn); }
 .tk-moveout .row.locked { cursor: default; }
 .tk-promote-state { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
 .tk-promote-state.busy { color: var(--accent); }
@@ -2120,39 +2124,46 @@ async function retireRules() {
   loadToolkit();
 }
 
+// The global rules as an outline: one card per AGENTS.md section, one line per rule (its summary,
+// or its text until a review writes one). Rules the latest review proposes to retire are marked in
+// place; click one to choose it, then Retire.
 function tkRules(d) {
   const rr = d.rule_review || {};
   const { review, job } = rr;
   const running = job && job.status === "running";
+  const reviewed = review && !review.error;
   const action = el("button", { class: "tk-act primary", ...(running || toolkitBusy ? { disabled: "" } : {}), onclick: startRuleReview,
-    title: `Run Claude over the global rules in AGENTS.md and propose up to 3 to retire. Rules changed in the last ${rr.protection_days} days are not proposed` },
-    running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : review && !review.error ? "Review again" : "Review");
-  const title = el("span", {}, el("span", { class: "tk-link", title: "Open AGENTS.md", onclick: () => review && review.rules_file && openDoc(review.rules_file) }, "Global rules"), action);
-  const note = review && !review.error ? `reviewed ${ago(review.generated_at)}` : null;
+    title: `Run Claude over the global rules in AGENTS.md: write a one-line summary of each new rule, and propose up to 3 to retire. Rules changed in the last ${rr.protection_days} days are not proposed` },
+    running ? `Reviewing… ${ago(job.started).replace(" ago", "")}` : reviewed ? "Review again" : "Review");
+  const sections = Array.isArray(rr.outline) ? rr.outline : [];
+  const count = sections.reduce((n, sec) => n + sec.rules.length, 0);
+  const title = el("span", {}, el("span", { class: "tk-link", title: "Open AGENTS.md", onclick: () => reviewed && openDoc(review.rules_file) }, `Global rules ${count}`), action);
+  const note = reviewed ? `reviewed ${ago(review.generated_at)}` : null;
   const failed = job && job.status === "failed" ? el("div", { class: "tk-error" }, `Last review failed: ${job.message}`) : null;
-  if (!review || review.error) {
-    return tkPanel(title, null, failed, review && review.error ? el("div", { class: "tk-error" }, review.error)
-      : el("div", { class: "empty-small" }, running ? "Claude is reading every rule; this takes a few minutes." : "Press Review for the global rules worth retiring."));
-  }
-  const items = review.retire;
-  [...toolkitRuleChosen].filter((id) => !items.some((i) => i.id === id)).forEach((id) => toolkitRuleChosen.delete(id));
+  const reviewError = review && review.error ? el("div", { class: "tk-error" }, review.error) : null;
+  const proposed = Object.fromEntries((reviewed ? review.retire : []).map((i) => [i.id, i]));
+  [...toolkitRuleChosen].filter((id) => !proposed[id]).forEach((id) => toolkitRuleChosen.delete(id));
   const n = toolkitRuleChosen.size;
-  const off = toolkitBusy || !n ? { disabled: "" } : {};
-  const head = el("div", { class: "tk-moveout-head" },
-    el("span", { class: "head-label", title: "Click a rule to choose it. Retire deletes it from AGENTS.md (one commit each) and records its text and reason in the rule archive. Rules you leave unchosen stay" }, `Retire ${items.length}`),
+  const toggle = (id) => { toolkitRuleChosen.has(id) ? toolkitRuleChosen.delete(id) : toolkitRuleChosen.add(id); renderToolkit(); };
+  const bar = Object.keys(proposed).length ? el("div", { class: "tk-moveout-head tk-rules-bar" },
+    el("span", { class: "head-label", title: "Marked rules are proposed for retirement. Click one to choose it; Retire deletes it from AGENTS.md (one commit each) and records its text and reason in the rule archive. Rules you leave unchosen stay" },
+      `Proposed to retire ${Object.keys(proposed).length}`),
     el("span", { class: "tk-archive" },
       el("button", { ...(n ? {} : { disabled: "" }), onclick: () => { toolkitRuleChosen.clear(); renderToolkit(); } }, "Clear"), " ",
-      el("button", { class: "primary", ...off, onclick: retireRules }, `Retire ${n}`)));
-  const rows = el("div", { class: "tk-moveout" }, items.map((i) => el("div", {
-    class: `row${toolkitRuleChosen.has(i.id) ? " struck" : ""}`,
-    onclick: () => { toolkitRuleChosen.has(i.id) ? toolkitRuleChosen.delete(i.id) : toolkitRuleChosen.add(i.id); renderToolkit(); },
-    title: [i.rule.text, `Why: ${i.reason}`, i.evidence && `Evidence: ${i.evidence}`, `Last changed ${new Date(i.rule.changed).toLocaleDateString()}: ${i.rule.changed_by}`].filter(Boolean).join("\n\n") },
-    el("span", { class: "title" }, i.rule.text),
-    el("span", { class: "chip" }, TK_CATEGORIES[i.category] || i.category),
-    el("span", { class: "dest" }, i.rule.section),
-    el("span", { class: "why" }, i.reason))));
-  return tkPanel(title, note, failed,
-    el("div", { class: "tk-memlist moveout rules" }, head, items.length ? rows : el("div", { class: "empty-small" }, "No rule to retire.")));
+      el("button", { class: "primary", ...(toolkitBusy || !n ? { disabled: "" } : {}), onclick: retireRules }, `Retire ${n}`))) : null;
+  const cards = rr.outline && rr.outline.error ? el("div", { class: "tk-error" }, rr.outline.error)
+    : el("div", { class: "tk-highlights tk-rules" }, sections.map((sec) => el("div", { class: "tk-highlight" },
+        el("b", {}, `${sec.title} · ${sec.rules.length}`),
+        el("ul", {}, sec.rules.map((r) => {
+          const p = proposed[r.id];
+          if (!p) return el("li", { title: r.text, class: r.summary ? "" : "raw" }, r.summary || r.text);
+          return el("li", { class: `proposed${toolkitRuleChosen.has(r.id) ? " struck" : ""}`, onclick: () => toggle(r.id),
+            title: [r.text, `Why: ${p.reason}`, p.evidence && `Evidence: ${p.evidence}`, `Last changed ${new Date(p.rule.changed).toLocaleDateString()}: ${p.rule.changed_by}`].filter(Boolean).join("\n\n") },
+            el("span", { class: "chip" }, TK_CATEGORIES[p.category] || p.category), " ", r.summary || r.text);
+        })))));
+  const hint = !reviewed && !reviewError ? el("div", { class: "empty-small" },
+    running ? "Claude is reading every rule; this takes a few minutes." : "Press Review for a one-line summary of each rule and the rules worth retiring.") : null;
+  return tkPanel(title, note, failed, reviewError, hint, bar, cards);
 }
 
 // Renders a docstring's paragraphs, Markdown tables, and `code` spans.
