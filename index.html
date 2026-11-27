@@ -1386,7 +1386,7 @@ function needsYou() {
     const openRetro = el("button", { onclick: () => showTab("retro") }, "Open Retro");
     if (r.remind) rows.push([`Weekly retro ${r.week} has not started`, openRetro]);
     if (r.stage === "needs_you") {
-      const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.chosen ? 1 : 0);
+      const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.retire || []).length + (r.pending.chosen ? 1 : 0);
       rows.push([`Weekly retro ${r.week} needs ${n} decision(s)`, openRetro]);
     }
     if (r.stage === "applying") {
@@ -1681,7 +1681,30 @@ function renderCandidates(s, closed) {
             onclick: () => decideRetro("rejected", c.id, !no),
           }, no ? "Turned down" : "Not this")),
         pick ? [field("change", "Change"), field("measure", "Measure")] : el("div", { class: "detail" }, `Measure: ${c.measure}`));
-    }),
+    }));
+}
+
+// Global rules the draft proposes to retire; each needs retire or keep before the week closes.
+function renderRetire(s, closed) {
+  const verdicts = s.decisions.retire || {};
+  const applied = s.decisions.applied || {};
+  const list = s.draft.retire || [];
+  // The apply session retires the rules marked retire; a verdict changed while it runs could race its commit.
+  const applying = (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running";
+  return el("div", { class: "retro-step" },
+    el("h3", {}, "D. Global rules to retire", el("span", { class: "who" }, "— you: retire or keep each")),
+    list.length ? list.map((r) => {
+      const rule = r.rule || {};
+      return el("div", { class: `retro-card experiment ${verdicts[r.id] === "retire" ? "chosen" : ""} ${verdicts[r.id] === "keep" ? "rejected" : ""}`, title: refsTitle(r.refs) },
+        el("div", { class: "title-row" }, el("b", {}, rule.text || r.id),
+          el("span", { class: "chip area", title: rule.changed ? `Last changed ${localTime(rule.changed)}: ${rule.changed_by}` : "" }, `AGENTS.md: ${rule.section || "?"}`),
+          el("span", { class: "chip" }, r.category),
+          applied[r.id] ? el("span", { class: "chip high" }, "✓ Retired") : null),
+        el("div", { class: "detail" }, r.reason),
+        choiceButtons([["retire", "Retire", "Delete it from AGENTS.md in the apply session; retro.md keeps its text"],
+          ["keep", "Keep", "Keep it; later drafts do not propose it again until its text changes"]],
+          verdicts[r.id], (v) => decideRetro("retire", r.id, v), closed || applied[r.id] || applying));
+    }) : el("div", { class: "empty-small" }, "No global rule to retire this week."),
     closed ? null : applySessionRow(s));
 }
 
@@ -1691,10 +1714,11 @@ function renderCandidates(s, closed) {
 function applySessionRow(s) {
   const chosen = s.decisions.chosen || [];
   const work = chosen.filter((c) => c.landing !== "habit").length
-    + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length;
+    + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length
+    + Object.values(s.decisions.retire || {}).filter((v) => v === "retire").length;
   const p = s.pending;
-  const decided = !p.previous.length && !p.frictions.length;
-  const waitTitle = "Decide every experiment in A and friction in B first";
+  const decided = !p.previous.length && !p.frictions.length && !(p.retire || []).length;
+  const waitTitle = "Decide every experiment in A, friction in B, and rule in D first";
   if (!work) {
     return el("div", { class: "retro-toolbar" },
       el("button", {
@@ -1713,8 +1737,9 @@ function applySessionRow(s) {
 // experiments it has marked applied.
 function applyStatus(s, work) {
   const session = ((retroData.sessions || {})[s.week] || {}).apply;
-  const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit");
-  const done = markable.filter((c) => (s.decisions.applied || {})[c.id]).length;
+  const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit").map((c) => c.id)
+    .concat(Object.entries(s.decisions.retire || {}).filter(([, v]) => v === "retire").map(([id]) => id));
+  const done = markable.filter((id) => (s.decisions.applied || {})[id]).length;
   const progress = markable.length ? `${done}/${markable.length} applied` : "";
   if (!session) return el("span", { class: "detail" }, `${work} change(s): the session edits, reviews, and commits each one, then closes the week`);
   const [cls, text] = {
@@ -1748,7 +1773,7 @@ function renderRetro() {
   root.append(...[renderRetroToolbar(s), cliLine(retroData.claude_cli), metricsTable(), missing, failure].filter(Boolean));
   if (s.stage === "not_started") {
     root.append(el("div", { class: "empty-small" },
-      "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions and experiment candidates. You then decide in A–C, apply in D, and close the week."));
+      "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions, experiment candidates, and global rules to retire. You then decide in A–D, apply, and close the week."));
     return;
   }
   if (s.stage === "running") {
@@ -1760,7 +1785,7 @@ function renderRetro() {
     el("div", { class: "retro-summary", title: refsTitle(s.draft.summary_refs) },
       Array.isArray(s.draft.summary) ? el("ul", {}, s.draft.summary.map((line) => el("li", {}, line))) : s.draft.summary),
     retroTime(s.draft.time || []),
-    renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed)].filter(Boolean));
+    renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed), renderRetire(s, closed)].filter(Boolean));
 }
 
 // One row per area: the area (its evidence on hover), a bar of its share, and the share in percent.
@@ -2020,9 +2045,11 @@ function tkMemoryList(items, kind, titles, paths) {
     el("span", { class: "head-label", title: kind.hint }, `${kind.label} ${items.length}`),
     Object.entries(kind.labels).filter(([k]) => counts[k]).map(([k, label]) =>
       el("span", { class: `chip${filter === k ? " on" : ""}`, onclick: () => kind.pickFilter(filter === k ? "" : k) }, `${label} ${counts[k]}`)),
-    kind.chosen.size ? el("span", { class: "tk-archive" },
-      el("button", { onclick: () => { kind.chosen.clear(); renderToolkit(); } }, "Clear"), " ",
-      el("button", { class: "primary", ...(toolkitBusy ? { disabled: "" } : {}), onclick: kind.apply }, kind.applyLabel(kind.chosen.size))) : null);
+    // The buttons stay in the layout when nothing is chosen, so choosing or clearing never
+    // changes the page height; the list sits at the page bottom, where a shorter page scrolls the view.
+    el("span", { class: "tk-archive" },
+      el("button", { ...(kind.chosen.size ? {} : { disabled: "" }), onclick: () => { kind.chosen.clear(); renderToolkit(); } }, "Clear"), " ",
+      el("button", { class: "primary", ...(toolkitBusy || !kind.chosen.size ? { disabled: "" } : {}), onclick: kind.apply }, kind.applyLabel(kind.chosen.size))));
   const rows = el("div", { class: "tk-moveout" }, shown.map((i) => {
     const locked = kind.locked && kind.locked(i);
     return el("div", {

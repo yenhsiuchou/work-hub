@@ -1,4 +1,4 @@
-"""Read and write the JSON state files under data/ and the retro folders.
+"""Read and write the JSON state files under data/ and the retro folders, and other whole-file writes.
 
 A write goes to a temporary file with a unique name in the same folder, then
 `os.replace` swaps it in, so a reader, a crash, or a second writer (another
@@ -28,11 +28,19 @@ def read_json(path: Path, default=None):
 
 
 def write_json(path: Path, data, **dump_options) -> None:
+    _replace(path, lambda fh: json.dump(data, fh, **dump_options))
+
+
+def write_text(path: Path, text: str) -> None:
+    _replace(path, lambda fh: fh.write(text))
+
+
+def _replace(path: Path, write) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as fh:
-            json.dump(data, fh, **dump_options)
+            write(fh)
         os.chmod(tmp, FILE_MODE)
         os.replace(tmp, path)
     except BaseException:

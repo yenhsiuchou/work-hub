@@ -14,6 +14,16 @@ A period starts where the last closed retro ended (or 7 days back when there
 is none) and ends when facts are collected. The experiments to check this
 week are the ones the last closed retro chose, plus the ones it adjusted.
 
+The retro also prunes the user's global rules (AGENTS.md in the agent config).
+`collect` lists each top-level bullet as a rule with an id hashed from its
+section and text, so a rule edited since is a new rule. A rule is eligible
+for retirement once it has not changed for RULE_PROTECTION and the user has
+not kept it in an earlier retro. The draft proposes at most MAX_RETIRE
+eligible rules; `run` checks that against facts.json once and copies each
+proposed rule's section and text into the draft, so a later `collect` or edit
+of AGENTS.md cannot invalidate the draft. The user marks each retire or keep;
+`retire` deletes the retired ones, one commit each, and marks them applied.
+
 CLI:
     python3 retro.py collect [week]   write facts.json and print its metrics
     python3 retro.py run [week]       collect, then draft with claude -p
@@ -21,6 +31,7 @@ CLI:
     python3 retro.py close <week>     write retro.md and close the week
     python3 retro.py mark-applied <week> <id>
                                       record that the apply session committed an experiment
+    python3 retro.py retire <week>    delete the rules marked retire from AGENTS.md, one commit each
 """
 
 from __future__ import annotations
@@ -35,6 +46,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import hashlib
+
 import projects
 import settings
 import state_files
@@ -45,6 +58,7 @@ SKILLS_ROOT = Path(os.environ.get("RETRO_SKILLS_ROOT", settings.AGENT_CONFIG_ROO
 CLAUDE_PROJECTS = Path("~/.claude/projects").expanduser()
 CODEX_SESSIONS = Path("~/.codex/sessions").expanduser()
 TOOL = Path(__file__).resolve()
+AGENTS_RULES = Path(os.environ.get("RETRO_AGENTS_RULES", SKILLS_ROOT / "AGENTS.md")).expanduser()
 
 DEFAULT_PERIOD = timedelta(days=7)
 DRAFT_MODEL = os.environ.get("RETRO_DRAFT_MODEL", "claude-opus-5-5")
@@ -55,6 +69,12 @@ MAX_CHOSEN = 2
 LANDINGS = ("skill", "claude-md", "memory", "hook", "project", "habit")
 PREVIOUS_VERDICTS = ("keep", "adjust", "drop")
 FRICTION_VERDICTS = ("problem", "not", "known")
+MAX_RETIRE = 3
+RULE_PROTECTION = timedelta(weeks=4)
+RETIRE_CATEGORIES = ("subsumed", "model-default", "obsolete", "too-specific")
+RETIRE_VERDICTS = ("retire", "keep")
+# A commit that retires a rule names the rule's id in this trailer.
+RULE_ID_TRAILER = "Rule-Id"
 
 # A typed prompt that starts with one of these is a harness message, not the user's words.
 HARNESS_PREFIXES = ("<task-notification", "<local-command", "<bash-", "<system-reminder", "Caveat:",
@@ -145,6 +165,88 @@ def rejected_candidates(week: str) -> list[dict]:
         out += [{"week": w, "change": c["change"], "addresses": c.get("addresses", [])}
                 for c in draft.get("candidates", []) if c["id"] in rejected]
     return out
+
+
+def kept_rules(week: str) -> dict[str, str]:
+    """Rule ids the user kept in a closed retro before this week, each with the latest such week."""
+    out: dict[str, str] = {}
+    for w in (w for w in weeks() if w < week and closed_at(w) is not None):
+        verdicts = (_read(week_dir(w) / "decisions.json", {}) or {}).get("retire", {})
+        out.update({rule_id: w for rule_id, v in verdicts.items() if v == "keep"})
+    return out
+
+
+# ---------------------------------------------------------------- global rules
+
+
+def rule_id(section: str, text: str) -> str:
+    return "r" + hashlib.sha1(f"{section}\n{' '.join(text.split())}".encode()).hexdigest()[:8]
+
+
+def parse_rules(text: str) -> list[dict]:
+    """Each top-level bullet under a `##` or `###` heading, with its 1-based inclusive line range.
+
+    A bullet runs from its `- ` line through the indented lines after it; a
+    blank line, a heading, or unindented text ends it.
+    """
+    rules: list[dict] = []
+    section = None
+    current = None
+    fence = False
+    for number, line in enumerate(text.split("\n"), 1):
+        if fence or line.lstrip().startswith("```"):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+            if current is not None:
+                current["end"] = number
+                current["lines"].append(line)
+            continue
+        heading = re.match(r"^#{2,3}\s+(.+?)\s*$", line)
+        if heading:
+            section, current = heading.group(1), None
+        elif line.startswith("- ") and section is not None:
+            current = {"section": section, "start": number, "end": number, "lines": [line[2:]]}
+            rules.append(current)
+        elif current is not None and line.strip() and line[0] in " \t":
+            current["end"] = number
+            current["lines"].append(line.strip())
+        else:
+            current = None
+    for r in rules:
+        r["text"] = " ".join(" ".join(r.pop("lines")).split())
+        r["id"] = rule_id(r["section"], r["text"])
+    return rules
+
+
+def _blame(path: Path) -> dict[int, tuple[datetime, str]]:
+    """Each line's last change: its author time and its commit subject. Uncommitted lines get the current time."""
+    out = _run(["git", "blame", "--line-porcelain", "--", path.name], cwd=path.parent)
+    lines: dict[int, tuple[datetime, str]] = {}
+    number, moment, subject = 0, None, ""
+    for line in out.splitlines():
+        if line.startswith("\t"):
+            lines[number] = (moment, subject)
+        elif re.match(r"^[0-9a-f]{40} \d+ \d+", line):
+            number = int(line.split()[2])
+        elif line.startswith("author-time "):
+            moment = datetime.fromtimestamp(int(line.split()[1]), timezone.utc)
+        elif line.startswith("summary "):
+            subject = line[len("summary "):]
+    return lines
+
+
+def collect_rules(week: str, now: datetime) -> dict:
+    """The global rules, each with its last change and whether a draft may propose retiring it."""
+    blame = _blame(AGENTS_RULES)
+    kept = kept_rules(week)
+    entries = []
+    for r in parse_rules(AGENTS_RULES.read_text()):
+        changes = [blame[n] for n in range(r["start"], r["end"] + 1) if n in blame]
+        moment, subject = max(changes, key=lambda c: c[0]) if changes else (now, "")
+        entries.append({"id": r["id"], "section": r["section"], "text": r["text"],
+                        "changed": moment.isoformat(), "changed_by": subject, "kept_in": kept.get(r["id"]),
+                        "eligible": moment <= now - RULE_PROTECTION and r["id"] not in kept})
+    return {"file": str(AGENTS_RULES), "protection_days": RULE_PROTECTION.days, "entries": entries}
 
 
 # ---------------------------------------------------------------- collecting facts
@@ -448,6 +550,7 @@ def collect(week: str, now: datetime | None = None, log=print) -> dict:
         ("git", lambda: collect_git(start, end)),
         ("sessions", lambda: collect_sessions(start, end)),
         ("memory", lambda: collect_memory(start)),
+        ("rules", lambda: collect_rules(week, end)),
     ]
     for name, step in steps:
         log(f"collect {name}…")
@@ -520,6 +623,7 @@ def run(week: str) -> int:
     if proc.returncode != 0:
         return proc.returncode
     try:
+        attach_retire_rules(draft, _read(draft.parent / "facts.json", {}) or {})
         validate_draft(_read(draft))
     except RetroError as exc:
         print(f"draft.json is invalid: {exc}", flush=True)
@@ -527,19 +631,43 @@ def run(week: str) -> int:
     return 0
 
 
+def attach_retire_rules(path: Path, facts: dict) -> None:
+    """Check that each rule the draft proposes to retire is eligible in facts, and copy the rule into the draft."""
+    draft = _read(path)
+    if not isinstance(draft, dict) or not draft.get("retire"):
+        return
+    entries = {e["id"]: e for e in ((facts.get("rules") or {}).get("entries") or []) if e.get("eligible")}
+    bad = [r.get("id") for r in draft["retire"] if r.get("id") not in entries]
+    if bad:
+        raise RetroError(f"draft.json proposes rules that facts.json does not list as eligible: {', '.join(map(str, bad))}")
+    for r in draft["retire"]:
+        e = entries[r["id"]]
+        r["rule"] = {k: e[k] for k in ("section", "text", "changed", "changed_by")}
+    _write(path, draft)
+
+
 def validate_draft(draft) -> None:
+    """Check draft.json's shape. `retire` is optional, so drafts written before it existed stay valid."""
     if not isinstance(draft, dict):
         raise RetroError("draft.json is missing or not an object")
     for key in ("summary", "previous_experiments", "frictions", "candidates"):
         if key not in draft:
             raise RetroError(f"draft.json has no {key!r}")
-    for section in ("previous_experiments", "frictions", "candidates"):
+    draft.setdefault("retire", [])
+    for section in ("previous_experiments", "frictions", "candidates", "retire"):
         ids = [x.get("id") for x in draft[section]]
         if None in ids or len(set(ids)) != len(ids):
             raise RetroError(f"draft.json {section} needs a unique id on each entry")
     for c in draft["candidates"]:
         if c.get("landing") not in LANDINGS:
             raise RetroError(f"candidate {c.get('id')} landing must be one of {', '.join(LANDINGS)}")
+    if len(draft["retire"]) > MAX_RETIRE:
+        raise RetroError(f"draft.json proposes more than {MAX_RETIRE} rules to retire")
+    for r in draft["retire"]:
+        if r.get("category") not in RETIRE_CATEGORIES:
+            raise RetroError(f"retire {r['id']} category must be one of {', '.join(RETIRE_CATEGORIES)}")
+        if not isinstance(r.get("rule"), dict) or not r["rule"].get("text"):
+            raise RetroError(f"retire {r['id']} has no rule copied from facts.json")
 
 
 # ---------------------------------------------------------------- deciding
@@ -550,8 +678,9 @@ def decide(week: str, kind: str, item_id: str = "", value=None) -> dict:
 
     kind is previous (keep/adjust/drop), friction (problem/not/known), note
     (text), chosen (a candidate dict with edited text, or None to unselect),
-    rejected (true/false for a candidate id), or applied (true/false for a
-    chosen id). A candidate is either chosen or rejected, never both.
+    rejected (true/false for a candidate id), retire (retire/keep for a
+    proposed rule), or applied (true/false for a chosen id or a rule marked
+    retire). A candidate is either chosen or rejected, never both.
     """
     folder = week_dir(week)
     with _lock:
@@ -596,9 +725,16 @@ def decide(week: str, kind: str, item_id: str = "", value=None) -> dict:
                 decisions["chosen"] = [c for c in decisions.get("chosen", []) if c["id"] != item_id]
                 decisions.setdefault("applied", {}).pop(item_id, None)
                 decisions["rejected"] = decisions.get("rejected", []) + [item_id]
+        elif kind == "retire":
+            if item_id not in {r["id"] for r in draft["retire"]} or value not in RETIRE_VERDICTS + (None,):
+                raise RetroError("bad retire choice")
+            if (decisions.get("applied") or {}).get(item_id):
+                raise RetroError(f"{item_id} is already retired")
+            _set(decisions.setdefault("retire", {}), item_id, value)
         elif kind == "applied":
-            if item_id not in {c["id"] for c in decisions.get("chosen", [])}:
-                raise RetroError(f"{item_id} is not chosen")
+            retiring = {i for i, v in decisions.get("retire", {}).items() if v == "retire"}
+            if item_id not in {c["id"] for c in decisions.get("chosen", [])} | retiring:
+                raise RetroError(f"{item_id} is neither chosen nor marked retire")
             _set(decisions.setdefault("applied", {}), item_id, True if value else None)
         else:
             raise RetroError(f"unknown decision kind {kind}")
@@ -626,6 +762,7 @@ def pending(draft: dict, decisions: dict) -> dict:
     return {
         "previous": [e["id"] for e in draft["previous_experiments"] if e["id"] not in decisions.get("previous", {})],
         "frictions": [f["id"] for f in draft["frictions"] if f["id"] not in decisions.get("frictions", {})],
+        "retire": [r["id"] for r in draft["retire"] if r["id"] not in decisions.get("retire", {})],
         "chosen": not decisions.get("chosen") and not decisions.get("none_chosen"),
     }
 
@@ -634,16 +771,17 @@ def close(week: str, none_chosen: bool = False) -> Path:
     folder = week_dir(week)
     with _lock:
         draft = _read(folder / "draft.json")
+        facts = _read(folder / "facts.json", {}) or {}
         validate_draft(draft)
         decisions = _read(folder / "decisions.json", {}) or {}
         if none_chosen and not decisions.get("chosen"):
             decisions["none_chosen"] = True
         left = pending(draft, decisions)
-        if left["previous"] or left["frictions"] or left["chosen"]:
-            raise RetroError("decide every experiment and friction, and choose experiments (or none), first")
+        if left["previous"] or left["frictions"] or left["retire"] or left["chosen"]:
+            raise RetroError("decide every experiment, friction, and rule, and choose experiments (or none), first")
         decisions["closed_at"] = datetime.now(timezone.utc).isoformat()
         out = folder / "retro.md"
-        out.write_text(render_markdown(_read(folder / "facts.json", {}) or {}, draft, decisions))
+        state_files.write_text(out, render_markdown(facts, draft, decisions))
         _write(folder / "decisions.json", decisions)
         return out
 
@@ -682,7 +820,98 @@ def render_markdown(facts: dict, draft: dict, decisions: dict) -> str:
     rejected = [c for c in draft["candidates"] if c["id"] in decisions.get("rejected", [])]
     if rejected:
         lines += ["", "## Turned down", ""] + [f"- {c['change']}" for c in rejected]
+    if draft.get("retire"):
+        retire = decisions.get("retire", {})
+        lines += ["", "## Global rules reviewed", ""]
+        for r in draft["retire"]:
+            rule = r.get("rule", {})
+            verdict = retire.get(r["id"], "?")
+            state = f"; {'retired' if applied.get(r['id']) else 'not retired yet'}" if verdict == "retire" else ""
+            lines.append(f"- **{verdict}**{state} — {rule.get('section', '?')}: {rule.get('text', r['id'])}  \n"
+                         f"  {r['category']}: {r.get('reason', '')}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------- retiring rules
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=AGENTS_RULES.parent, capture_output=True, text=True, timeout=120)
+
+
+def _retired_in_history(trailer: str) -> bool:
+    log = _git("log", "--format=%H", "--fixed-strings", f"--grep={RULE_ID_TRAILER}: {trailer}", "--", AGENTS_RULES.name)
+    return log.returncode == 0 and bool(log.stdout.strip())
+
+
+def retire_rules(week: str, log=print) -> int:
+    """Delete each rule marked retire and not yet applied from AGENTS.md: one commit each, then mark it applied.
+
+    A rule is found by its id, so a rule edited since the facts were collected
+    is skipped and stays unapplied. A rule already gone with a commit whose
+    trailer names this week and its id was retired by an earlier run that
+    stopped before marking it. Each rule's verdict is read again right before
+    its edit, so a verdict changed on the page meanwhile is honored.
+    Returns the number of rules not retired.
+    """
+    folder = week_dir(week)
+    if closed_at(week) is not None:
+        raise RetroError(f"{week} is closed")
+    draft = {r["id"]: r for r in (_read(folder / "draft.json", {}) or {}).get("retire", [])}
+    todo = [i for i, v in (_read(folder / "decisions.json", {}) or {}).get("retire", {}).items() if v == "retire"]
+    left = 0
+    for item_id in todo:
+        decisions = _read(folder / "decisions.json", {}) or {}
+        if decisions.get("closed_at") or decisions.get("retire", {}).get(item_id) != "retire" \
+                or decisions.get("applied", {}).get(item_id):
+            continue
+        trailer = f"{week}/{item_id}"
+        dirty = _git("status", "--porcelain", "--", AGENTS_RULES.name)
+        if dirty.returncode != 0 or dirty.stdout.strip():
+            log(f"{item_id}: skipped; {AGENTS_RULES.name} has uncommitted changes or git failed")
+            left += 1
+            continue
+        original = AGENTS_RULES.read_text()
+        matches = [r for r in parse_rules(original) if r["id"] == item_id]
+        if not matches:
+            if _retired_in_history(trailer):
+                left += _mark_retired(week, item_id, "already retired by an earlier run; marked applied", log)
+            else:
+                log(f"{item_id}: skipped; the rule changed or is gone since the facts were collected")
+                left += 1
+            continue
+        if len(matches) > 1:
+            log(f"{item_id}: skipped; the same rule appears {len(matches)} times")
+            left += 1
+            continue
+        rule = matches[0]
+        lines = original.split("\n")
+        state_files.write_text(AGENTS_RULES, "\n".join(lines[:rule["start"] - 1] + lines[rule["end"]:]))
+        category = (draft.get(item_id) or {}).get("category", "")
+        message = (f"Retire a rule from AGENTS.md {rule['section']}\n\n"
+                   f"Weekly retro {week} marked it {category}; the retro record holds the rule and the reason.\n\n"
+                   f"{RULE_ID_TRAILER}: {trailer}")
+        add = _git("add", "--", AGENTS_RULES.name)
+        commit = _git("commit", "-q", "-m", message, "--", AGENTS_RULES.name) if add.returncode == 0 else add
+        if commit.returncode != 0:
+            state_files.write_text(AGENTS_RULES, original)
+            _git("reset", "-q", "--", AGENTS_RULES.name)
+            log(f"{item_id}: skipped; git commit failed: {(commit.stderr or commit.stdout).strip()[:300]}")
+            left += 1
+            continue
+        left += _mark_retired(week, item_id, f"retired from {rule['section']}", log)
+    return left
+
+
+def _mark_retired(week: str, item_id: str, done: str, log) -> int:
+    """Mark a committed retirement applied; 1 when the mark fails, so a rerun can mark it from the trailer."""
+    try:
+        decide(week, "applied", item_id, True)
+    except RetroError as exc:
+        log(f"{item_id}: committed, but not marked applied: {exc}")
+        return 1
+    log(f"{item_id}: {done}")
+    return 0
 
 
 # ---------------------------------------------------------------- state for the page
@@ -708,13 +937,15 @@ def week_state(week: str, job: dict | None = None) -> dict:
     to_apply = [c["id"] for c in decisions.get("chosen", [])
                 if c["landing"] != "habit" and not decisions.get("applied", {}).get(c["id"])]
     to_apply += [i for i, v in decisions.get("previous", {}).items() if v in ("adjust", "drop")]
+    to_apply += [i for i, v in decisions.get("retire", {}).items()
+                 if v == "retire" and not decisions.get("applied", {}).get(i)]
     if decisions.get("closed_at"):
         stage = "closed"
     elif job and job.get("status") == "running":
         stage = "running"
     elif draft is None:
         stage = "failed" if (job and job.get("status") == "failed") or draft_error else "not_started"
-    elif left["previous"] or left["frictions"] or left["chosen"]:
+    elif left["previous"] or left["frictions"] or left["retire"] or left["chosen"]:
         stage = "needs_you"
     else:
         stage = "applying"
@@ -747,7 +978,7 @@ def overview(job_for=lambda week: None) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] not in ("collect", "run", "state", "close", "mark-applied"):
+    if not argv or argv[0] not in ("collect", "run", "state", "close", "mark-applied", "retire"):
         print(__doc__)
         return 2
     week = argv[1] if len(argv) > 1 else current_week()
@@ -764,6 +995,15 @@ def main(argv: list[str]) -> int:
             return 2
         decide(week, "applied", argv[2], True)
         return 0
+    if argv[0] == "retire":
+        if len(argv) != 2:
+            print("usage: retro.py retire <week>")
+            return 2
+        try:
+            return 1 if retire_rules(week) else 0
+        except RetroError as exc:
+            print(exc)
+            return 1
     if argv[0] == "state":
         state = week_state(week)
         print(json.dumps({k: state[k] for k in ("week", "stage", "pending", "to_apply", "draft_error")}, indent=1))

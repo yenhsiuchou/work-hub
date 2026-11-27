@@ -230,7 +230,7 @@ from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
 
 The **Retro** tab runs a weekly retro of the development and agent workflow:
 it collects what happened, lets Claude draft the frictions and experiment
-candidates, and keeps the user's choices. Meetings and other work are out of
+candidates and propose global rules to retire, and keeps the user's choices. Meetings and other work are out of
 scope.
 
 Each week is a directory under `<notes_root>/retros` (override with
@@ -239,8 +239,8 @@ its files:
 
 | File | Written by | Holds |
 | ---- | ---------- | ----- |
-| `facts.json` | `retro.py collect`, no LLM | PRs, reviews given, branches, Claude and Codex sessions, project items, memory files; `metrics`, `signals`, sources that failed under `missing` |
-| `draft.json` | `claude -p` running the `weekly-retro` skill | summary, time split, last week's experiments with evidence, frictions, experiment candidates |
+| `facts.json` | `retro.py collect`, no LLM | PRs, reviews given, branches, Claude and Codex sessions, project items, memory files, the global rules in `AGENTS.md` (`rules`); `metrics`, `signals`, sources that failed under `missing` |
+| `draft.json` | `claude -p` running the `weekly-retro` skill | summary, time split, last week's experiments with evidence, frictions, experiment candidates, rules to retire (`retire`) |
 | `decisions.json` | the page only (`retro.decide`) | verdicts, the note, chosen experiments, applied marks, `closed_at` |
 | `retro.md` | **Close week** | the closed record |
 
@@ -251,15 +251,31 @@ and ends when facts are collected.
   draft (about 2 minutes). The job is kept in `data/retro_jobs.json`; a job cut
   off by sleep shows as failed, with **Retry**. The draft runs on
   `claude-opus-5-5`; set `RETRO_DRAFT_MODEL` to pick another model.
-- The user decides in three steps: **A** keep, adjust, or drop each of last
+- The user decides in four steps: **A** keep, adjust, or drop each of last
   week's experiments; **B** mark each friction as a problem, not a problem, or
   known, and add an optional note; **C** choose at most two candidates and edit
   their wording, and turn down the others with **Not this**. `retro.md` lists
   the turned-down candidates, and later drafts get them as
-  `facts.rejected_candidates` so they do not propose them again.
-- **Apply**, under C, opens the apply session
+  `facts.rejected_candidates` so they do not propose them again; **D** retire
+  or keep each global rule the draft proposes.
+- Rule pruning covers only the top-level bullets of the agent config's
+  `AGENTS.md` (override with `RETRO_AGENTS_RULES`). Each rule's id is a hash of
+  its section and text, so editing a rule makes it a new rule. A rule is
+  eligible once its lines have not changed for 4 weeks (`git blame`) and no
+  closed retro kept it; the draft proposes at most 3 eligible rules. `run`
+  rejects any other and copies each proposed rule into the draft, so collecting
+  again or editing `AGENTS.md` later does not invalidate the draft. The D
+  buttons lock while the apply session runs. `retro.py retire <week>` deletes
+  each rule marked retire, one commit each with a `Rule-Id: <week>/<id>`
+  trailer, and marks it applied. It refuses a closed week, rereads each
+  verdict before its edit, skips a rule whose text changed, and skips every
+  rule while `AGENTS.md` has uncommitted changes; a rerun finds a rule an
+  earlier run committed but did not mark by its trailer. `retro.md` keeps the retired
+  rule's text and reason, so the user can add it back by hand.
+- **Apply**, under D, opens the apply session
   (`/weekly-retro apply <dir> [retro:<week> apply]`) for the chosen
-  experiments that are not habits and for the adjusted or dropped ones. It
+  experiments that are not habits, for the adjusted or dropped ones, and for
+  the rules marked retire. It
   edits, reviews its own diff, and commits each experiment without asking,
   records it with `retro.py mark-applied <week> <id>`, and closes the week
   with `retro.py close`. Next to the button the page shows the session's
@@ -272,8 +288,8 @@ and ends when facts are collected.
   adjusted. The metrics table compares the last six weeks.
 - From Friday on, a week without a started retro appears under **Needs you**
   in the Projects tab, as do pending decisions and experiments to apply.
-- `python3 retro.py collect|run|state|close [week]` does the same from the
-  command line.
+- `python3 retro.py collect|run|state|close [week]` and
+  `python3 retro.py retire <week>` do the same from the command line.
 
 ### Claude CLI updates
 
