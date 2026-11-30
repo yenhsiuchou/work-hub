@@ -33,6 +33,8 @@ import triage
 PORT = 8765
 INDEX_PATH = triage.TOOL_DIR / "index.html"
 DONE_PATH = triage.DATA_DIR / "done.json"
+# Author replies the user has read, keyed by PR URL, holding the newest reply time read.
+REPLIES_READ_PATH = triage.DATA_DIR / "replies_read.json"
 # Design review reports the user marked read; they leave "Needs you".
 READ_RUNS_PATH = triage.DATA_DIR / "read_runs.json"
 PID_PATH = triage.DATA_DIR / "server.pid"
@@ -375,6 +377,22 @@ def save_done(done: dict) -> None:
     DONE_PATH.write_text(json.dumps(done, indent=1))
 
 
+REPLIES_READ_LOCK = threading.Lock()
+
+
+def load_replies_read() -> dict:
+    marks = state_files.read_json(REPLIES_READ_PATH, {})
+    return marks if isinstance(marks, dict) else {}
+
+
+def mark_reply_read(url: str, reply_at: str) -> dict:
+    with REPLIES_READ_LOCK:
+        marks = load_replies_read()
+        marks[url] = reply_at
+        state_files.write_json(REPLIES_READ_PATH, marks, indent=1)
+        return marks
+
+
 def load_read_runs() -> dict:
     """Read marks keyed by report path; a mark whose report is gone is dropped."""
     try:
@@ -486,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                     "result": triage.load_result(),
                     "job": JOB.snapshot(),
                     "done": load_done(),
+                    "replies_read": load_replies_read(),
                     "hidden": triage.load_hidden(),
                     "auto_merge": auto_merge.load_state(),
                 },
@@ -632,6 +651,10 @@ class Handler(BaseHTTPRequestHandler):
                 done.pop(key, None)
             save_done(done)
             return self._json(HTTPStatus.OK, {"done": done})
+
+        if self.path == "/api/replies/read":
+            marks = mark_reply_read(str(body.get("url", "")), str(body.get("reply_at", "")))
+            return self._json(HTTPStatus.OK, {"replies_read": marks})
 
         if self.path == "/api/runs/read":
             marks = load_read_runs()

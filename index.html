@@ -377,14 +377,6 @@ h2 .caret { display: inline-block; width: 1.1em; }
   <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
   <button id="rerank" title="Ask Claude to rank again even when nothing changed">Re-rank</button>
   <label title="Also list unmerged PRs you have reviewed"><input type="checkbox" id="include-reviewed"> Include PRs I reviewed</label>
-  <label>Copy as
-    <select id="command">
-      <option value="/pr-summary">/pr-summary</option>
-      <option value="/review-pr">/review-pr</option>
-      <option value="/system-design-review">/system-design-review</option>
-      <option value="/cross-agent-review">/cross-agent-review</option>
-    </select>
-  </label>
   </span>
   <span id="status"></span>
 </header>
@@ -397,7 +389,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 
 <script>
 const $ = (id) => document.getElementById(id);
-let state = { result: null, job: { running: false }, done: {}, hidden: {} };
+let state = { result: null, job: { running: false }, done: {}, hidden: {}, replies_read: {} };
 let sessions = {};
 let pollTimer = null;
 
@@ -462,6 +454,7 @@ function chips(pr) {
   else if (pr.ci === "PENDING") out.push(el("span", { class: "chip" }, "CI pending"));
   if (pr.is_draft) out.push(el("span", { class: "chip warn" }, "draft"));
   if (pr.sources && !pr.sources.includes("assigned")) out.push(el("span", { class: "chip" }, "reviewed by you"));
+  if (unreadReply(pr.url)) out.push(el("span", { class: "chip medium" }, "Author replied"));
   return out;
 }
 
@@ -679,11 +672,6 @@ async function setHidden(pr, hidden) {
 
 function card(pr, done, position) {
   const open = () => post("/api/open", { url: pr.url });
-  const copy = async () => {
-    const text = `${$("command").value} ${pr.url}`;
-    const res = await post("/api/copy", { text });
-    toast(res.ok ? `Copied: ${text}` : "Copy failed");
-  };
   const toggle = async () => {
     const res = await post("/api/done", { url: pr.url, head_oid: pr.head_oid, done: !done });
     if (res.ok) { state.done = res.data.done; render(); }
@@ -700,9 +688,44 @@ function card(pr, done, position) {
       el("div", { class: "actions" },
         sessionButton(pr, "cross-agent-review", "Start review", "Open review"),
         el("button", { onclick: open }, "Open"),
-        el("button", { onclick: copy, title: "Copy a Claude Code command for this PR" }, "Copy command"),
         el("button", { onclick: toggle, title: "Hide until the author pushes again" }, done ? "Undo done" : "Done"),
         el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
+}
+
+// An author reply is unread until the user marks the newest one read.
+function unreadReply(url) {
+  const reply = ((state.result && state.result.replies) || []).find((r) => r.url === url);
+  if (!reply) return null;
+  const readAt = (state.replies_read || {})[url];
+  return !readAt || new Date(readAt) < new Date(reply.reply_at) ? reply : null;
+}
+
+async function markReplyRead(reply) {
+  const res = await post("/api/replies/read", { url: reply.url, reply_at: reply.reply_at });
+  if (!res.ok) return toast("Mark read failed");
+  state.replies_read = res.data.replies_read;
+  render();
+}
+
+const PR_STATE = { MERGED: ["merged", "high"], CLOSED: ["closed", "warn"], OPEN: ["open", ""] };
+
+function replyCard(reply) {
+  const openAndRead = () => { post("/api/open", { url: reply.url }); markReplyRead(reply); };
+  const [stateText, stateClass] = PR_STATE[reply.state] || [reply.state, ""];
+  const count = reply.reply_count > 1 ? `${reply.reply_count} replies` : "replied";
+  return el("div", { class: "pr" },
+    el("div", { class: "rank" }, "💬"),
+    el("div", {},
+      el("div", { class: "title-row" },
+        el("a", { class: "title", onclick: openAndRead, title: "Open on GitHub and mark read" }, reply.title),
+        el("span", { class: "num" }, `#${reply.number} · ${reply.author}`)),
+      el("div", { class: "chips" },
+        el("span", { class: `chip ${stateClass}` }, stateText),
+        el("span", { class: "chip medium" }, `${count} ${ago(reply.reply_at)}`)),
+      reply.snippet ? el("div", { class: "summary" }, reply.snippet) : null,
+      el("div", { class: "actions" },
+        el("button", { onclick: openAndRead, title: "Open on GitHub and mark read" }, "Open"),
+        el("button", { onclick: () => markReplyRead(reply), title: "Hide until the author replies again" }, "Mark read"))));
 }
 
 function hiddenSection() {
@@ -720,13 +743,15 @@ function collapsedSections() {
   try { return JSON.parse(store("pr-triage-collapsed") || "{}"); } catch (e) { return {}; }
 }
 
-function section(list, key, title, items, renderItem, emptyText) {
-  const collapsed = !!collapsedSections()[key];
+// A section with defaultCollapsed stays collapsed until the user opens it.
+function section(list, key, title, items, renderItem, emptyText, defaultCollapsed = false) {
+  const saved = collapsedSections()[key];
+  const collapsed = saved === undefined ? defaultCollapsed : !!saved;
   list.append(el("h2", {
     title: collapsed ? "Show this section" : "Collapse this section",
     onclick: () => {
       const next = collapsedSections();
-      if (collapsed) delete next[key]; else next[key] = true;
+      if (collapsed === defaultCollapsed) next[key] = !collapsed; else delete next[key];
       store("pr-triage-collapsed", JSON.stringify(next));
       render();
     },
@@ -767,9 +792,13 @@ function render() {
   const done = items.filter(isDone);
   const mine = sortMyPrs((result.my_items || []).filter((p) => !(state.hidden || {})[p.url]));
 
+  const replies = (result.replies || []).filter((r) => !(state.hidden || {})[r.url] && unreadReply(r.url))
+    .sort((a, b) => new Date(b.reply_at) - new Date(a.reply_at));
+
   if (mine.length) section(list, "mine", "My PRs", mine, (p) => myCard(p));
+  if (replies.length) section(list, "replies", "Author replied", replies, (r) => replyCard(r));
   section(list, "review", "To review", active, (p, i) => card(p, false, i + 1), "Nothing waiting on you.");
-  if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, false, active.length + i + 1));
+  if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, false, active.length + i + 1), null, true);
   if (done.length) section(list, "done", "Done", done, (p) => card(p, true));
   const hidden = hiddenSection();
   if (hidden) list.append(hidden);
@@ -806,9 +835,6 @@ async function refresh(forceRerank) {
 $("refresh").addEventListener("click", () => refresh(false));
 $("rerank").addEventListener("click", () => refresh(true));
 $("include-reviewed").addEventListener("change", (e) => { e.target._touched = true; });
-const savedCommand = store("pr-triage-command");
-if (savedCommand) $("command").value = savedCommand;
-$("command").addEventListener("change", (e) => store("pr-triage-command", e.target.value));
 // Reload the state each minute so auto-merge chips follow the watcher.
 setInterval(() => { if (!state.job.running) load(); }, 60000);
 // A review started from this page gets its session id once its first prompt is

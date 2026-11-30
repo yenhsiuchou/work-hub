@@ -127,8 +127,12 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   do; `--dry-run-rebase <PR URL>` rebases in the worktree without pushing.
 - Click a section heading (My PRs, To review, ...) to collapse or expand it;
   the page remembers the collapsed sections.
-- **Copy command** copies `<command> <PR URL>` for pasting into Claude Code;
-  pick the command in **Copy as**.
+- **Author replied** lists the PRs, open or closed in the last 7 days, where
+  the author wrote a comment or a review-thread reply after your last review
+  or comment. **Open** opens the PR and marks the reply read; **Mark read**
+  only marks it. A newer reply brings the PR back. State:
+  `data/replies_read.json`.
+- **Waiting on author** starts collapsed.
 - **Done** hides a PR until its author pushes a new head commit.
 
 ## Ranking

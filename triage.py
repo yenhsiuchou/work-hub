@@ -14,7 +14,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ QUICK_WIN_LINES = 200
 CLAUDE_TIMEOUT_S = 600
 
 PR_FIELDS = """
-  number title url isDraft createdAt updatedAt additions deletions changedFiles
+  number title url state isDraft createdAt updatedAt additions deletions changedFiles
   baseRefName headRefName headRefOid
   author { login }
   repository { nameWithOwner defaultBranchRef { name } }
@@ -43,7 +43,9 @@ PR_FIELDS = """
       ... on HeadRefForcePushedEvent { createdAt }
     }
   }
-  reviews(last: 50) { nodes { author { login } state submittedAt commit { oid } } }
+  reviews(last: 50) {
+    nodes { author { login } state submittedAt body commit { oid } comments(first: 1) { nodes { body } } }
+  }
   comments(last: 30) { nodes { author { login } createdAt body } }
   files(first: 100) { nodes { path } }
 """
@@ -94,6 +96,16 @@ SOURCES = {
     "assigned": "is:pr is:open archived:false assignee:@me -author:@me",
     "reviewed": "is:pr is:open archived:false reviewed-by:@me -author:@me",
 }
+
+# Author replies are looked for on every open PR the viewer reviewed, whether or
+# not it is still assigned, and on the ones closed this far back, so a reply
+# posted just before the merge still shows up.
+CLOSED_REPLY_DAYS = 7
+REPLY_SEARCHES = (
+    "is:pr is:open archived:false reviewed-by:@me -author:@me",
+    "is:pr is:closed archived:false reviewed-by:@me -author:@me closed:>={since}",
+)
+REPLY_SNIPPET_LIMIT = 300
 
 RANKING_SCHEMA = {
     "type": "object",
@@ -172,6 +184,62 @@ def fetch_prs(sources: list[str]) -> tuple[str, list[dict]]:
     if viewer is None:
         raise TriageError("No PR source selected.")
     return viewer, list(prs.values())
+
+
+def fetch_reviewed_prs_for_replies() -> list[dict]:
+    """Return the open and recently closed PRs of other authors that the viewer reviewed."""
+    since = (datetime.now(timezone.utc) - timedelta(days=CLOSED_REPLY_DAYS)).date().isoformat()
+    result = []
+    for query in REPLY_SEARCHES:
+        data = _graphql(SEARCH_QUERY, q=query.format(since=since))
+        result += [node for node in data["search"]["nodes"] if node]
+    return result
+
+
+def author_reply(pr: dict, viewer: str) -> dict | None:
+    """Describe what the PR author wrote after the viewer's last review or comment.
+
+    Replies inside review threads arrive as the author's own reviews, so both the
+    author's reviews and the author's PR comments count. A PR the viewer never
+    reviewed or commented on has no reply to report.
+    """
+    author = (pr.get("author") or {}).get("login")
+    reviews = [r for r in pr["reviews"]["nodes"] if r["submittedAt"]]
+    comments = pr["comments"]["nodes"]
+
+    def by(login: str) -> list[tuple[datetime, str]]:
+        entries = [
+            (_parse_time(r["submittedAt"]), r.get("body") or ((r["comments"]["nodes"] or [{}])[0].get("body") or ""))
+            for r in reviews
+            if (r.get("author") or {}).get("login") == login
+        ]
+        entries += [
+            (_parse_time(c["createdAt"]), c.get("body") or "")
+            for c in comments
+            if (c.get("author") or {}).get("login") == login
+        ]
+        return entries
+
+    mine = by(viewer)
+    if not mine or not author or author == viewer:
+        return None
+    my_last_at = max(t for t, _ in mine)
+    replies = sorted((e for e in by(author) if e[0] > my_last_at), key=lambda e: e[0])
+    if not replies:
+        return None
+    latest_at, latest_body = replies[-1]
+    return {
+        "number": pr["number"],
+        "repo": pr["repository"]["nameWithOwner"],
+        "url": pr["url"],
+        "title": pr["title"],
+        "author": author,
+        "state": pr["state"],
+        "reply_count": len(replies),
+        "reply_at": _iso(latest_at),
+        "my_last_at": _iso(my_last_at),
+        "snippet": " ".join(latest_body.split())[:REPLY_SNIPPET_LIMIT],
+    }
 
 
 def fetch_open_prs(repo: str) -> list[dict]:
@@ -512,6 +580,9 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
         log(f"Fetching open PRs of {repo} for stack detection ...")
         open_prs_by_repo[repo] = fetch_open_prs(repo)
     prs = [summarize_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_prs]
+    log(f"Fetching PRs I reviewed, open or closed in the last {CLOSED_REPLY_DAYS} days, for author replies ...")
+    reply_prs = {p["url"]: p for p in raw_prs + fetch_reviewed_prs_for_replies() if p["url"] not in hidden}
+    replies = [r for r in (author_reply(p, viewer) for p in reply_prs.values()) if r]
     # The page orders these; it knows the auto-merge state and the analysis sessions.
     my_items = [summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs]
 
@@ -562,10 +633,11 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
         "ranking": ranking,
         "items": items,
         "my_items": my_items,
+        "replies": replies,
     }
     DATA_DIR.mkdir(exist_ok=True)
     RESULT_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=1))
-    log(f"Done: {len(items)} PRs ranked by {ranked_by}; {len(my_items)} of my PRs.")
+    log(f"Done: {len(items)} PRs ranked by {ranked_by}; {len(my_items)} of my PRs; {len(replies)} with author replies.")
     return result
 
 
