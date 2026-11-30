@@ -129,11 +129,13 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   the page remembers the collapsed sections.
 - **Author replied** lists the PRs, open or closed in the last 7 days, where
   the author wrote a comment or a review-thread reply after your last review
-  or comment. **Open** opens the PR and marks the reply read; **Mark read**
-  only marks it. A newer reply brings the PR back. State:
+  or comment. **Summarize in review session** resumes the `cross-agent-review`
+  session of that PR with a prompt that summarizes the replies against your
+  review comments (a new session when none is found); the prompt is also
+  copied, and the reply stays unread. **Open** opens the PR and marks the
+  reply read; **Mark read** only marks it. A newer reply brings the PR back. State:
   `data/replies_read.json`.
 - **Waiting on author** starts collapsed.
-- **Done** hides a PR until its author pushes a new head commit.
 
 ## Ranking
 
@@ -166,8 +168,8 @@ starting the server to pick another model.
 - `toolkit.py`: the Toolkit tab's inventory and skill usage.
 - `memory_review.py`: the Toolkit tab's memory review and archiving.
 - `rule_review.py`: the Toolkit tab's review of the global rules and their retirement.
-- `data/`: last result (`latest.json`), Done marks (`done.json`), and
-  auto-merge requests (`auto_merge.json`).
+- `data/`: last result (`latest.json`), author-reply read marks
+  (`replies_read.json`), and auto-merge requests (`auto_merge.json`).
 
 ## Projects tab
 

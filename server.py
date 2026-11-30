@@ -32,7 +32,6 @@ import triage
 
 PORT = 8765
 INDEX_PATH = triage.TOOL_DIR / "index.html"
-DONE_PATH = triage.DATA_DIR / "done.json"
 # Author replies the user has read, keyed by PR URL, holding the newest reply time read.
 REPLIES_READ_PATH = triage.DATA_DIR / "replies_read.json"
 # Design review reports the user marked read; they leave "Needs you".
@@ -366,17 +365,6 @@ CLI = claude_cli.Updater(busy_cli_jobs)
 WATCHER = auto_merge.Watcher(log=lambda line: print(line, file=sys.stderr, flush=True))
 
 
-def load_done() -> dict:
-    if DONE_PATH.exists():
-        return json.loads(DONE_PATH.read_text())
-    return {}
-
-
-def save_done(done: dict) -> None:
-    triage.DATA_DIR.mkdir(exist_ok=True)
-    DONE_PATH.write_text(json.dumps(done, indent=1))
-
-
 REPLIES_READ_LOCK = threading.Lock()
 
 
@@ -503,7 +491,6 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "result": triage.load_result(),
                     "job": JOB.snapshot(),
-                    "done": load_done(),
                     "replies_read": load_replies_read(),
                     "hidden": triage.load_hidden(),
                     "auto_merge": auto_merge.load_state(),
@@ -638,19 +625,6 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/copy":
             subprocess.run(["pbcopy"], input=str(body.get("text", "")), text=True, check=False)
             return self._json(HTTPStatus.OK, {})
-
-        if self.path == "/api/done":
-            done = load_done()
-            key = str(body.get("url", ""))
-            if body.get("done"):
-                done[key] = {
-                    "head_oid": body.get("head_oid"),
-                    "at": datetime.now(timezone.utc).isoformat(),
-                }
-            else:
-                done.pop(key, None)
-            save_done(done)
-            return self._json(HTTPStatus.OK, {"done": done})
 
         if self.path == "/api/replies/read":
             marks = mark_reply_read(str(body.get("url", "")), str(body.get("reply_at", "")))

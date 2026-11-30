@@ -389,7 +389,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 
 <script>
 const $ = (id) => document.getElementById(id);
-let state = { result: null, job: { running: false }, done: {}, hidden: {}, replies_read: {} };
+let state = { result: null, job: { running: false }, hidden: {}, replies_read: {} };
 let sessions = {};
 let pollTimer = null;
 
@@ -657,11 +657,6 @@ function myCard(pr) {
         el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
 }
 
-function isDone(pr) {
-  const mark = state.done[pr.url];
-  return !!mark && mark.head_oid === pr.head_oid;
-}
-
 async function setHidden(pr, hidden) {
   const res = await post("/api/hide", { url: pr.url, number: pr.number, title: pr.title, hidden });
   if (!res.ok) return toast("Hide failed");
@@ -670,14 +665,10 @@ async function setHidden(pr, hidden) {
   toast(hidden ? `Hidden #${pr.number}` : `#${pr.number} comes back on the next Refresh`);
 }
 
-function card(pr, done, position) {
+function card(pr, position) {
   const open = () => post("/api/open", { url: pr.url });
-  const toggle = async () => {
-    const res = await post("/api/done", { url: pr.url, head_oid: pr.head_oid, done: !done });
-    if (res.ok) { state.done = res.data.done; render(); }
-  };
-  return el("div", { class: `pr ${done ? "done" : ""}` },
-    el("div", { class: "rank" }, done ? "✓" : String(position)),
+  return el("div", { class: "pr" },
+    el("div", { class: "rank" }, String(position)),
     el("div", {},
       el("div", { class: "title-row" },
         el("a", { class: "title", onclick: open, title: "Open on GitHub" }, pr.title),
@@ -688,7 +679,6 @@ function card(pr, done, position) {
       el("div", { class: "actions" },
         sessionButton(pr, "cross-agent-review", "Start review", "Open review"),
         el("button", { onclick: open }, "Open"),
-        el("button", { onclick: toggle, title: "Hide until the author pushes again" }, done ? "Undo done" : "Done"),
         el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
 }
 
@@ -709,6 +699,53 @@ async function markReplyRead(reply) {
 
 const PR_STATE = { MERGED: ["merged", "high"], CLOSED: ["closed", "warn"], OPEN: ["open", ""] };
 
+function replySummaryPrompt(reply) {
+  return `PR #${reply.number} (${reply.url}, now ${reply.state.toLowerCase()}): the author ${reply.author} ` +
+    `replied after my last review or comment at ${reply.my_last_at}.\n` +
+    "Use gh to read the author's PR comments and review-thread replies posted after that time. " +
+    "Match each one to the review comment I made (use this session's review if it has one). " +
+    "Summarize in a table: my comment, the author's answer, whether the code changed (with the commit), " +
+    "and what is left for me to answer or check.";
+}
+
+// Resumes the review session of the PR with the summary prompt filled in, or
+// starts a new session when no review session is known. Claude Code drops the
+// prompt when that session's tab is already open, and an older host extension
+// cannot pass it, so the prompt is also copied. The reply stays unread: the page
+// cannot tell whether the session opened.
+function replySummaryButton(reply) {
+  const prompt = replySummaryPrompt(reply);
+  if (!IN_VSCODE) {
+    return el("button", {
+      title: "Copy a prompt that summarizes the author's replies",
+      onclick: () => post("/api/copy", { text: prompt }).then((res) => toast(res.ok ? "Prompt copied" : "Copy failed")),
+    }, "Copy summary prompt");
+  }
+  if (!hostReady) {
+    return el("button", {
+      disabled: "", title: "This VS Code tab cannot reach Claude Code yet. Run \"Developer: Reload Window\".",
+    }, "Summarize replies: reload window");
+  }
+  const session = (sessions["cross-agent-review"] || {})[String(reply.number)];
+  if (!session) {
+    return startButton(prompt, "Summarize replies", {
+      title: "No review session found for this PR; open a new Claude session with the summary prompt filled in",
+    });
+  }
+  return el("button", {
+    class: "primary",
+    title: `Resume your review session ${session.session_id} with a prompt that summarizes the author's replies`,
+    onclick: () => {
+      post("/api/copy", { text: prompt });
+      const fillsPrompt = hostFeatures.includes("openSessionPrompt");
+      sendToVSCode({ type: "openSession", sessionId: session.session_id, ...(fillsPrompt ? { prompt } : {}) });
+      toast(fillsPrompt
+        ? "Opening your review session; the prompt is filled in and copied"
+        : "Opening your review session; paste the copied prompt there");
+    },
+  }, "Summarize in review session");
+}
+
 function replyCard(reply) {
   const openAndRead = () => { post("/api/open", { url: reply.url }); markReplyRead(reply); };
   const [stateText, stateClass] = PR_STATE[reply.state] || [reply.state, ""];
@@ -724,6 +761,7 @@ function replyCard(reply) {
         el("span", { class: "chip medium" }, `${count} ${ago(reply.reply_at)}`)),
       reply.snippet ? el("div", { class: "summary" }, reply.snippet) : null,
       el("div", { class: "actions" },
+        replySummaryButton(reply),
         el("button", { onclick: openAndRead, title: "Open on GitHub and mark read" }, "Open"),
         el("button", { onclick: () => markReplyRead(reply), title: "Hide until the author replies again" }, "Mark read"))));
 }
@@ -787,9 +825,8 @@ function render() {
     return;
   }
   const items = result.items.filter((p) => !(state.hidden || {})[p.url]);
-  const active = items.filter((p) => !isDone(p) && p.turn !== "waiting_on_author");
-  const waiting = items.filter((p) => !isDone(p) && p.turn === "waiting_on_author");
-  const done = items.filter(isDone);
+  const active = items.filter((p) => p.turn !== "waiting_on_author");
+  const waiting = items.filter((p) => p.turn === "waiting_on_author");
   const mine = sortMyPrs((result.my_items || []).filter((p) => !(state.hidden || {})[p.url]));
 
   const replies = (result.replies || []).filter((r) => !(state.hidden || {})[r.url] && unreadReply(r.url))
@@ -797,9 +834,8 @@ function render() {
 
   if (mine.length) section(list, "mine", "My PRs", mine, (p) => myCard(p));
   if (replies.length) section(list, "replies", "Author replied", replies, (r) => replyCard(r));
-  section(list, "review", "To review", active, (p, i) => card(p, false, i + 1), "Nothing waiting on you.");
-  if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, false, active.length + i + 1), null, true);
-  if (done.length) section(list, "done", "Done", done, (p) => card(p, true));
+  section(list, "review", "To review", active, (p, i) => card(p, i + 1), "Nothing waiting on you.");
+  if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, active.length + i + 1), null, true);
   const hidden = hiddenSection();
   if (hidden) list.append(hidden);
 }

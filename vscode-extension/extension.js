@@ -114,7 +114,7 @@ function pageHtml() {
 const vscode = acquireVsCodeApi();
 const frame = document.getElementById("page");
 // Tells the page that this tab relays its messages, so it enables the review buttons.
-frame.addEventListener("load", () => frame.contentWindow.postMessage({ source: "pr-triage-host", type: "hello", features: ["openFile"] }, "${PAGE_URL}"));
+frame.addEventListener("load", () => frame.contentWindow.postMessage({ source: "pr-triage-host", type: "hello", features: ["openFile", "openSessionPrompt"] }, "${PAGE_URL}"));
 window.addEventListener("message", (event) => {
   if (event.origin === "${PAGE_URL}" && event.data && event.data.source === "pr-triage") vscode.postMessage(event.data);
 });
@@ -154,8 +154,10 @@ async function openLocalFile(file) {
 async function handlePageMessage(message) {
   if (message.type === "openFile" && typeof message.path === "string") return openLocalFile(message.path);
   let args;
-  if (message.type === "openSession" && SESSION_ID.test(message.sessionId)) args = [message.sessionId];
-  else if (message.type === "startReview" && typeof message.prompt === "string") {
+  if (message.type === "openSession" && SESSION_ID.test(message.sessionId)) {
+    const prompt = typeof message.prompt === "string" && message.prompt.length <= MAX_PROMPT ? message.prompt : undefined;
+    args = [message.sessionId, prompt];
+  } else if (message.type === "startReview" && typeof message.prompt === "string") {
     if (message.prompt.length > MAX_PROMPT) {
       vscode.window.showWarningMessage(`Work Hub: the prompt has ${message.prompt.length} characters; a new Claude tab takes at most ${MAX_PROMPT}.`);
       return;
