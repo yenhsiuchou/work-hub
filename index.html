@@ -1078,12 +1078,13 @@ function layoutBoard(nodes, edges) {
 }
 
 // The button of an item: open its session, start it (preparing the brief
-// first when it has none), or show that the brief is being prepared.
+// first when it has none), or show that the brief is being prepared. A card
+// from another project acts on that project's item and session.
 function itemAction(n) {
   let action = null;
   if (n.subproject) {
     action = el("button", { onclick: () => { selectProject(n.subproject); renderProjects(); } }, "Open");
-  } else if (!n.external && n.status !== "done") {
+  } else if (n.status !== "done" && n.status !== "cancelled") {
     const session = (((projectData.sessions || {})[n.project_id] || {}).items || {})[n.id];
     const job = (projectData.prepare || {})[n.qid];
     if (session || n.brief_exists) {
@@ -1107,7 +1108,7 @@ function boardCard(n, project) {
     el("a", { class: "pr-num", title: "Open on GitHub", onclick: () => post("/api/open", { url: `https://github.com/${repo}/pull/${x}` }) }, `#${x}`)));
   const action = itemAction(n);
   const agentRun = n.prs.map((x) => (project.pr_reviews || {})[String(x)]).find(Boolean);
-  const session = n.external ? null : itemSession(n);
+  const session = itemSession(n);
   const statusText = session && n.status === "todo" ? "Started" : n.status_text;
   const pillText = statusText + (agentRun ? (agentRun.state === "stalled" ? " · review stalled" : " · agents reviewing") : "");
   const work = n.work;
