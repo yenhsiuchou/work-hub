@@ -1287,7 +1287,9 @@ def _runs(kind: str, prefix: str) -> list[dict]:
     now = time.time()
     for scratch in glob.glob(REVIEW_RUNS_GLOB):
         for run in glob.glob(os.path.join(scratch, kind, f"{prefix}*")):
-            if not os.path.isdir(run):
+            # A run tree that holds no file is skipped: tmp cleanup empties old runs and
+            # leaves their directories, and its own pass bumps their mtimes.
+            if not os.path.isdir(run) or not any(names for _, _, names in os.walk(run)):
                 continue
             files = os.listdir(run)
             newest = max((os.path.getmtime(os.path.join(run, f)) for f in files), default=os.path.getmtime(run))
