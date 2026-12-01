@@ -1196,7 +1196,7 @@ function workText(work) {
   const when = ago(new Date(work.updated * 1000).toISOString());
   if (work.state === "invalid") return `status file unreadable: ${work.error}`;
   const label = { implementing: "Implementing", reviewing: "Cross-agent review", needs_you: "Needs your answer",
-    submitting: "Opening the PR" }[work.state];
+    blocked: "Paused for blockers", submitting: "Opening the PR" }[work.state];
   return work.stale ? `${label} — no update since ${when}` : label;
 }
 
@@ -1376,6 +1376,11 @@ function itemSessionState(n) {
   return session.state;
 }
 
+// A PR session paused by `projects.py block` whose blockers have all finished.
+function unblocked(n) {
+  return Boolean(n.work && n.work.state === "blocked" && !n.blockers.length);
+}
+
 function ownNodes(p) {
   return p.graph.nodes.filter((n) => n.project_id === p.id && !n.external);
 }
@@ -1386,7 +1391,8 @@ function projectBadge(p) {
   const run = d.runs[0];
   const ready = ownNodes(p).filter((n) => n.ready && !itemStarted(n));
   let text = null, cls = "";
-  const waiting = ownNodes(p).filter((n) => itemSessionState(n) === "interrupted" || n.work && ["needs_you", "invalid"].includes(n.work.state));
+  const waiting = ownNodes(p).filter((n) => itemSessionState(n) === "interrupted" || n.work && ["needs_you", "invalid"].includes(n.work.state)
+    || unblocked(n));
   if (d.proposed.length) { text = `Needs your decision (${d.proposed.length})`; cls = "warn"; }
   else if (waiting.length) { text = `PR session waits for you: ${waiting.map((n) => n.label).join(", ")}`; cls = "warn"; }
   else if (run && unreadReport(run)) { text = "Review finished — read the report"; cls = "medium"; }
@@ -1442,6 +1448,7 @@ function needsYou() {
         const questions = work.questions.length ? work.questions : ["(the session did not write the question)"];
         for (const q of questions) rows.push([`${p.title} · ${n.label} asks: ${q}`, itemAction(n)]);
       }
+      if (unblocked(n)) rows.push([`${p.title} · ${n.label} was paused for its blockers; they are all done — open its session and say continue`, itemAction(n)]);
       if (work && (work.state === "invalid" || work.stale)) rows.push([`${p.title} · ${n.label}: ${workText(work)}`, itemAction(n)]);
       for (const x of n.prs) {
         const mine = (projectData.my_prs || {})[String(x)];

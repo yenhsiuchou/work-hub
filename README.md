@@ -205,9 +205,16 @@ from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
 - A PR session keeps `briefs/<project>/<item>.status.json` (the brief's
   Finish section): `implementing`, `reviewing` (an automatic
   cross-agent-review once the tests pass), `needs_you` with its questions,
-  and `submitting` (it commits, pushes, and opens a draft PR without asking).
-  The item's card shows the state; `needs_you` questions, an unreadable file, and a session silent for
-  6 hours appear under **Needs you** with a button to open the session.
+  `blocked` (paused until the items in its `depends_on` are done), and
+  `submitting` (it commits, pushes, and opens a draft PR without asking).
+  The item's card shows the state; `needs_you` questions, an unreadable file, a session silent for
+  6 hours, and a `blocked` item whose blockers are all done appear under **Needs you** with a button
+  to open the session.
+- `projects.py block <project> <item> <ref>...` makes an item wait for other
+  items: it adds them to the item's `depends_on` and, when its PR session has
+  a status file, sets the file to `blocked` with its questions cleared. A
+  design or manager session runs it when a decision makes a started item wait
+  for new work, so the item's open question leaves **Needs you**.
 - Each project session has a state: running, waiting (its turn ended),
   interrupted (its process is gone mid-turn, or while its status file says
   implementing or reviewing), or closed. The process comes from the

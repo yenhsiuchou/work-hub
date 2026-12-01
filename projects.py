@@ -1104,9 +1104,7 @@ def link_pr(project_id: str, item_id: str, number: int, root: Path = PROJECTS_RO
         return project.path
     before = project.path.read_text()
     lines = before.split("\n")
-    head = re.compile(rf'^  - id: ("?){re.escape(item_id)}\1\s*$')
-    start = next(i for i, line in enumerate(lines) if head.match(line))
-    end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("    ")), len(lines))
+    start, end = _item_line_range(lines, item_id, project.path)
     prs_line = next((i for i in range(start + 1, end) if lines[i].startswith("    prs:")), None)
     numbers = item.prs + [number]
     entry = f"    prs: [{', '.join(str(n) for n in numbers)}]"
@@ -1122,6 +1120,91 @@ def link_pr(project_id: str, item_id: str, number: int, root: Path = PROJECTS_RO
         project.path.write_text(before)
         raise
     work_status_path(project, item).unlink(missing_ok=True)
+    return project.path
+
+
+def _item_line_range(lines: list[str], item_id: str, path: Path) -> tuple[int, int]:
+    """The lines of one entry under the top-level `items:` key: its `- id:` line and the end of its block."""
+    top = [i for i, line in enumerate(lines) if line[:1] not in ("", " ", "#")]
+    items_at = next((i for i in top if _strip_comment(lines[i]) == "items:"), None)
+    if items_at is None:
+        raise ProjectError(f"{path}: no items: list")
+    items_end = next((i for i in top if i > items_at), len(lines))
+    for i in range(items_at + 1, items_end):
+        content = _strip_comment(lines[i])
+        if content.startswith("  - id:") and _scalar(content[len("  - id:"):], str(path)) == item_id:
+            end = next((j for j in range(i + 1, items_end) if not lines[j].startswith("    ")), items_end)
+            return i, end
+    raise ProjectError(f"{path}: cannot find the line '  - id: {item_id}' under items:")
+
+
+def _flow_ref(ref: str) -> str:
+    """A reference as written in a [..] list: plain when it reads back as the same string."""
+    return ref if _PLAIN_REF.fullmatch(ref) and _scalar(ref, "") == ref else json.dumps(ref)
+
+
+_PLAIN_REF = re.compile(r"[A-Za-z0-9][\w-]*")
+
+
+def block_item(project_id: str, item_id: str, refs: list[str], root: Path = PROJECTS_ROOT) -> Path:
+    """Make an item wait for other items: add them to its depends_on, and pause its PR session.
+
+    When the item's PR session has a status file, the file becomes `blocked`
+    with its questions cleared, so the page stops asking the user and asks
+    again only when every blocker is done. Both files change together: the
+    project file is restored when the edited tree fails to check or the
+    status file cannot be written. The PR session must not be writing its
+    status file meanwhile: nothing locks it.
+    """
+    tree = load_tree(root)
+    project = tree.projects.get(project_id)
+    item = project.item(item_id) if project else None
+    if item is None or item.subproject:
+        raise ProjectError(f"unknown item {project_id}:{item_id}")
+    if item.state in ("cancelled", "done"):
+        raise ProjectError(f"{project_id}:{item_id} is {item.state}")
+    if not refs:
+        raise ProjectError("name at least one item to wait for")
+    known = {tree.resolve(r, project).qid for r in item.depends_on}
+    new_refs = []
+    for ref in refs:
+        qid = tree.resolve(ref, project).qid
+        if qid not in known:
+            known.add(qid)
+            new_refs.append(ref)
+    before = project.path.read_text()
+    if new_refs:
+        lines = before.split("\n")
+        start, end = _item_line_range(lines, item_id, project.path)
+        deps_line = next((i for i in range(start + 1, end) if lines[i].startswith("    depends_on:")), None)
+        entry = f"    depends_on: [{', '.join(_flow_ref(r) for r in item.depends_on + new_refs)}]"
+        if deps_line is None:
+            lines.insert(start + 1, entry)
+        else:
+            content = _strip_comment(lines[deps_line])
+            if not content.split(":", 1)[1].strip().startswith("["):
+                raise ProjectError(f"{project.path}: write {item_id}'s depends_on as a [..] list first")
+            lines[deps_line] = entry + lines[deps_line][len(content):]
+        state_files.write_text(project.path, "\n".join(lines))
+    status_path = work_status_path(project, item)
+    status_before = None
+    try:
+        load_tree(root)
+        if status_path.exists():
+            status_before = status_path.read_text()
+            data = json.loads(status_before)
+            paused_at = str(data.get("step") or "")
+            if data.get("state") == "blocked":
+                paused_at = paused_at.split(". Paused at: ", 1)[1] if ". Paused at: " in paused_at else ""
+            step = f"Waiting for {', '.join(refs)}" + (f". Paused at: {paused_at}" if paused_at else "")
+            data.update(state="blocked", questions=[], step=step,
+                        updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            state_files.write_json(status_path, data, indent=2, ensure_ascii=False)
+    except Exception:
+        state_files.write_text(project.path, before)
+        if status_before is not None:
+            state_files.write_text(status_path, status_before)
+        raise
     return project.path
 
 
@@ -1493,7 +1576,7 @@ def brief_path(project: Project, item: Item) -> Path:
     return project.path.parent / "briefs" / project.id / f"{item.id}.md"
 
 
-WORK_STATES = ("implementing", "reviewing", "needs_you", "submitting")
+WORK_STATES = ("implementing", "reviewing", "needs_you", "blocked", "submitting")
 
 
 def item_session_state(session: dict | None, work: dict | None) -> str | None:
@@ -1616,11 +1699,14 @@ def _print_status(tree: Tree, project: Project, depth: int = 0, sessions: dict |
             line += f" {_pr_refs(item)}"
         if item.title:
             line += "  " + " ".join(item.title.split())
-        if item.status == "todo" and item.blockers and not item.subproject:
+        if item.status == "todo" and item.blockers and not item.subproject and not (work and work["state"] == "blocked"):
             line += "  — blocked by " + ", ".join(_ref_text(tree, b, project) for b in item.blockers)
         if session and item.status != "done":
             line += f"  — session {session['session_id'][:8]}: {state}"
-        if work:
+        if work and work["state"] == "blocked":
+            line += ("  — blocked by " + ", ".join(_ref_text(tree, b, project) for b in item.blockers)
+                     if item.blockers else "  — was blocked; every blocker is done, resume its session")
+        elif work:
             line += f"  — status file: {work['state']}" + (f" ({work['step']})" if work["step"] else "")
             line += "".join(f"\n{pad}      ? {q}" for q in work["questions"])
         print(line)
@@ -1643,6 +1729,10 @@ def main(argv: list[str]) -> int:
     link.add_argument("project")
     link.add_argument("item")
     link.add_argument("number", type=int)
+    block = sub.add_parser("block", help="make an item wait for other items and pause its PR session")
+    block.add_argument("project")
+    block.add_argument("item")
+    block.add_argument("refs", nargs="+", metavar="ref", help="item id, or <project>:<item> in another project")
     sync = sub.add_parser("sync", help="regenerate each project's management page <id>.md")
     sync.add_argument("project", nargs="?")
     sync.add_argument("--dry-run", action="store_true", help="print a diff instead of writing")
@@ -1654,6 +1744,12 @@ def main(argv: list[str]) -> int:
             tree = load_with_status(max_age_s=0)
             write_pages(tree)
             print(f"recorded PR #{args.number} for {args.project}:{args.item} in {path}")
+            return 0
+        if args.command == "block":
+            path = block_item(args.project, args.item, args.refs)
+            tree = load_with_status(max_age_s=0)
+            write_pages(tree)
+            print(f"{args.project}:{args.item} now waits for {', '.join(args.refs)} ({path})")
             return 0
         if args.command == "check":
             tree = load_tree()
