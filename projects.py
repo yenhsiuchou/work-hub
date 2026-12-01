@@ -2,8 +2,9 @@
 
 Project management lives apart from the design documents. Each project is a
 `<id>.project.yaml` under the projects root; it links to its design document
-but never edits it. Its items are PRs or sub-projects; a sub-project item
-points at another project whose `parent` names this one. Item status comes
+but never edits it. Its items are PRs, sub-projects, or groups; a sub-project
+item points at another project whose `parent` names this one, and a group
+item lists in `parts` the items of the same project that a split PR became. Item status comes
 from GitHub (`gh`), from a local branch, or from a manual `state`; nothing
 else is stored by hand. `sync` writes a generated page `<id>.md` next to each
 project file: links to the design document, the parent and the children, the
@@ -43,7 +44,10 @@ PR_CACHE_TTL_S = 180
 PROJECT_SUFFIX = ".project.yaml"
 
 MANUAL_STATES = {"cancelled", "wip", "done"}
-ITEM_KEYS = {"id", "label", "title", "prs", "branch", "depends_on", "after", "optional", "state", "note", "project"}
+ITEM_KEYS = {"id", "label", "title", "prs", "branch", "depends_on", "after", "optional", "state", "note", "project",
+             "parts"}
+# A group stands for the PRs its parts carry; it names, waits for, and opens nothing itself.
+GROUP_KEYS = {"id", "label", "title", "note", "optional", "parts"}
 PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "reviews", "invariants",
                 "design_frozen", "courses", "decisions", "items"}
 INVARIANT_KEYS = {"id", "text"}
@@ -225,15 +229,27 @@ class Item:
     state: str | None
     note: str | None
     subproject: str | None
+    parts: list[str] = field(default_factory=list)
+    # Set by `check_tree`: the id of the group that lists this item in `parts`.
+    part_of: str | None = None
     # Derived by `derive_status`.
     status: str = "todo"
     ready: bool = False
     blockers: list[str] = field(default_factory=list)
-    counts: tuple[int, int] | None = None  # (done, total) for a sub-project item
+    counts: tuple[int, int] | None = None  # (done, total) for a sub-project or group item
+    # From GitHub: the branch the item's open PR merges into, the item that owns
+    # that branch, and the warnings about the gap between the two and depends_on.
+    base: dict | None = None
+    stack_warnings: list[str] = field(default_factory=list)
 
     @property
     def qid(self) -> str:
         return f"{self.project.id}:{self.id}"
+
+    @property
+    def container(self) -> bool:
+        """Whether the item finishes with other items rather than with its own PRs."""
+        return bool(self.subproject or self.parts)
 
 
 @dataclass
@@ -300,6 +316,19 @@ class Tree:
 
     def children(self, project: Project) -> list[Project]:
         return [self.projects[it.subproject] for it in project.items if it.subproject in self.projects]
+
+    def part_items(self, group: Item) -> list[Item]:
+        """The live parts of a group, in `parts` order."""
+        parts = [group.project.item(pid) for pid in group.parts]
+        return [it for it in parts if it and it.state != "cancelled"]
+
+    def leaf_deps(self, item: Item) -> list[Item]:
+        """What an item waits for, with each group replaced by its parts."""
+        out = []
+        for ref in item.depends_on:
+            dep = self.resolve(ref, item.project)
+            out += self.part_items(dep) if dep.parts else [dep]
+        return out
 
     def resolve(self, ref: str, context: Project) -> Item:
         project_id, _, item_id = ref.rpartition(":")
@@ -388,9 +417,10 @@ def _load_project(path: Path) -> Project:
         where = f"{path}: item {raw.get('id') if isinstance(raw, dict) else raw!r}"
         if not isinstance(raw, dict) or raw.get("id") is None:
             raise ProjectError(f"{where}: each item needs an 'id'")
-        unknown = set(raw) - ITEM_KEYS
+        unknown = set(raw) - (GROUP_KEYS if "parts" in raw else ITEM_KEYS)
         if unknown:
-            raise ProjectError(f"{where}: unknown keys {sorted(unknown)}")
+            kind = "a group item (one with 'parts')" if "parts" in raw else "an item"
+            raise ProjectError(f"{where}: unknown keys {sorted(unknown)} for {kind}")
         state = raw.get("state")
         if state is not None and state not in MANUAL_STATES:
             raise ProjectError(f"{where}: state must be one of {sorted(MANUAL_STATES)}")
@@ -414,6 +444,7 @@ def _load_project(path: Path) -> Project:
                 state=state,
                 note=raw.get("note"),
                 subproject=str(subproject) if subproject else None,
+                parts=_str_list(raw.get("parts"), where),
             )
         )
     return project
@@ -448,6 +479,8 @@ def check_tree(tree: Tree) -> None:
                     raise ProjectError(f"{child.path}: parent must be '{project.id}', which lists it as item '{item.id}'")
                 if item.prs or item.branch:
                     raise ProjectError(f"{project.path}: sub-project item '{item.id}' cannot have prs or branch")
+            if item.parts:
+                _check_group(project, item)
         if project.parent:
             parent = tree.projects.get(project.parent)
             if parent is None:
@@ -458,6 +491,23 @@ def check_tree(tree: Tree) -> None:
             raise ProjectError(f"{project.path}: doc {project.doc} does not exist")
         _check_decisions(project)
     _check_cycles(tree)
+
+
+def _check_group(project: Project, group: Item) -> None:
+    """A group's parts are distinct PR items of its own project, each in no other group."""
+    if len(set(group.parts)) != len(group.parts):
+        raise ProjectError(f"{project.path}: group '{group.id}' lists a part twice")
+    for part_id in group.parts:
+        part = project.item(part_id)
+        if part is None:
+            raise ProjectError(f"{project.path}: group '{group.id}' names unknown part '{part_id}' (parts are ids in this file)")
+        if part.container:
+            raise ProjectError(f"{project.path}: part '{part_id}' of group '{group.id}' must be a PR item, not a group or sub-project")
+        if part.part_of and part.part_of != group.id:
+            raise ProjectError(f"{project.path}: item '{part_id}' is a part of both '{part.part_of}' and '{group.id}'")
+        part.part_of = group.id
+        # The progress of a sub-project counts a group through its parts.
+        part.optional = part.optional or group.optional
 
 
 def _check_decisions(project: Project) -> None:
@@ -506,6 +556,8 @@ def _check_cycles(tree: Tree) -> None:
                 child = tree.projects[item.subproject]
                 # The sub-project item finishes after each of its items.
                 edges[item.qid].extend(it.qid for it in child.items)
+            # A group finishes after each of its parts.
+            edges[item.qid].extend(f"{project.id}:{pid}" for pid in item.parts)
     color: dict[str, int] = {}
 
     def visit(node: str, stack: list[str]) -> None:
@@ -540,7 +592,7 @@ def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[st
 
 
 def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
-    """Return {"<repo>#<n>": {state, isDraft, reviewDecision, url}} for every PR the projects name."""
+    """Return {"<repo>#<n>": {state, isDraft, reviewDecision, url, baseRefName, headRefName}} for every PR the projects name."""
     wanted: dict[str, set[int]] = {}
     for project in tree.projects.values():
         repo = _repo_of(tree, project)
@@ -555,6 +607,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         cache = {}
     fresh = time.time() - cache.get("fetched_at", 0) < max_age_s
     states = cache.get("prs", {}) if fresh else {}
+    # An entry cached before the branch fields were fetched counts as missing.
+    states = {k: v for k, v in states.items() if "baseRefName" in v}
     missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
     if not any(missing.values()):
         return states
@@ -566,7 +620,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         for start in range(0, len(numbers), 50):
             chunk = numbers[start : start + 50]
             fields = " ".join(
-                f"p{n}: pullRequest(number: {n}) {{ number state isDraft reviewDecision url }}" for n in chunk
+                f"p{n}: pullRequest(number: {n}) {{ number state isDraft reviewDecision url baseRefName headRefName }}"
+                for n in chunk
             )
             query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
             data = triage._graphql(query, owner=owner, name=name)["repository"]
@@ -588,6 +643,12 @@ def _branch_exists(branch: str) -> bool:
 
 FINISHED = {"done"}
 IN_PROGRESS = {"review", "approved", "draft", "wip", "closed"}
+GROUP_PROGRESS = ("closed", "wip", "draft", "review", "approved")
+
+
+def _counted_items(project: Project) -> list[Item]:
+    """The items a project's progress counts: live items, with each group counted through its parts."""
+    return [it for it in project.items if it.state != "cancelled" and not it.parts]
 
 
 def derive_status(tree: Tree, pr_states: dict[str, dict]) -> None:
@@ -618,14 +679,21 @@ def derive_status(tree: Tree, pr_states: dict[str, dict]) -> None:
             return done_memo[item.qid]
         if item.state in ("cancelled", "done"):
             status = item.state
-        elif item.subproject:
-            child = tree.projects[item.subproject]
-            statuses = [status_of(it) for it in child.items if it.state != "cancelled"]
-            required = [s for it, s in zip([i for i in child.items if i.state != "cancelled"], statuses) if not it.optional]
+        elif item.container:
+            members = (tree.part_items(item) if item.parts
+                       else _counted_items(tree.projects[item.subproject]))
+            statuses = [status_of(it) for it in members]
+            required = [s for it, s in zip(members, statuses) if not it.optional]
             done = sum(s == "done" for s in statuses)
             item.counts = (done, len(statuses))
-            if required and all(s == "done" for s in required):
+            unfinished = [s for s in statuses if s != "done"]
+            if item.parts and not members:
+                status = "cancelled"  # every part is cancelled
+            elif required and all(s == "done" for s in required):
                 status = "done"
+            elif item.parts and unfinished and "todo" not in unfinished:
+                # A group is as far along as its least advanced unfinished part.
+                status = min(unfinished, key=GROUP_PROGRESS.index)
             elif any(s != "todo" for s in statuses):
                 status = "wip"
             else:
@@ -645,7 +713,63 @@ def derive_status(tree: Tree, pr_states: dict[str, dict]) -> None:
         for item in project.items:
             deps = [tree.resolve(ref, project) for ref in item.depends_on]
             item.blockers = [dep.qid for dep in deps if dep.status != "done"]
-            item.ready = item.status == "todo" and not item.blockers and not item.subproject
+            item.ready = item.status == "todo" and not item.blockers and not item.container
+    _derive_stack_bases(tree, pr_states)
+
+
+def _open_pr_state(tree: Tree, item: Item, pr_states: dict[str, dict]) -> dict | None:
+    repo = _repo_of(tree, item.project)
+    return next((s for s in (pr_states.get(f"{repo}#{n}") for n in item.prs) if s and s["state"] == "OPEN"), None)
+
+
+def _derive_stack_bases(tree: Tree, pr_states: dict[str, dict]) -> None:
+    """Fill base and stack_warnings on every item with an open PR.
+
+    The base is the branch the PR merges into; when another item's PR has that
+    branch as its head, the item is stacked on that item. A stack is a git
+    choice and depends_on is a merge-order choice, so the two are compared:
+    a PR stacked on an item it does not wait for can move to the default
+    branch, and a PR stacked on a merged PR needs a rebase.
+    """
+    heads: dict[tuple[str | None, str], tuple[Item, dict]] = {}
+    for project in tree.projects.values():
+        repo = _repo_of(tree, project)
+        for item in project.items:
+            for n in item.prs:
+                state = pr_states.get(f"{repo}#{n}")
+                if state and state.get("headRefName"):
+                    heads[(repo, state["headRefName"])] = (item, state)
+
+    def waits_for(item: Item) -> set[str]:
+        """Every item that must finish before `item`, through groups and sub-projects."""
+        seen: set[str] = set()
+        stack = tree.leaf_deps(item)
+        while stack:
+            dep = stack.pop()
+            if dep.qid not in seen:
+                seen.add(dep.qid)
+                stack += tree.leaf_deps(dep)
+                if dep.subproject:
+                    stack += tree.projects[dep.subproject].items
+        return seen
+
+    for project in tree.projects.values():
+        repo = _repo_of(tree, project)
+        for item in project.items:
+            state = _open_pr_state(tree, item, pr_states)
+            if not state or not state.get("baseRefName"):
+                continue
+            base_branch = state["baseRefName"]
+            owner, base_state = heads.get((repo, base_branch), (None, None))
+            item.base = {"branch": base_branch, "item": owner.qid if owner else None,
+                         "label": owner.label if owner else None, "pr": base_state["number"] if base_state else None}
+            if owner is None:
+                continue
+            name = owner.label if owner.project is item.project else f"{owner.project.id}:{owner.label}"
+            if base_state["state"] == "MERGED":
+                item.stack_warnings.append(f"stacked on {name}, which is merged: rebase onto the default branch")
+            elif owner.qid not in waits_for(item):
+                item.stack_warnings.append(f"stacked on {name} without depending on it: it can rebase onto the default branch and merge first")
 
 
 BRANCH_PR_CACHE_PATH = triage.DATA_DIR / "branch_prs.json"
@@ -682,7 +806,7 @@ def _find_branch_prs(tree: Tree, max_age_s: float) -> list[tuple[str, str, int]]
         if not repo:
             continue
         for item in project.items:
-            if item.prs or item.subproject or item.state in ("cancelled", "done"):
+            if item.prs or item.container or item.state in ("cancelled", "done"):
                 continue
             work = work_status(item) if not item.branch else None
             branch = item.branch or (work or {}).get("branch")
@@ -735,7 +859,7 @@ CRITICAL = "#2b5fb4"
 def _status_text(item: Item) -> str:
     if item.ready:
         return "Ready"
-    if item.subproject and item.counts:
+    if item.container and item.counts:
         return f"{STATUS_TEXT[item.status]} {item.counts[0]}/{item.counts[1]}"
     return STATUS_TEXT[item.status]
 
@@ -765,9 +889,9 @@ def _node_id(qid: str) -> str:
 
 def _critical_path(nodes: list[Item], tree: Tree) -> set[tuple[str, str]]:
     """Edges of the longest depends_on chain among unfinished items, as (from qid, to qid)."""
-    unfinished = {it.qid: it for it in nodes if it.status not in ("done", "cancelled") and not it.subproject}
+    unfinished = {it.qid: it for it in nodes if it.status not in ("done", "cancelled") and not it.container}
     preds: dict[str, list[str]] = {
-        q: [d.qid for d in (tree.resolve(r, it.project) for r in it.depends_on) if d.qid in unfinished]
+        q: [d.qid for d in tree.leaf_deps(it) if d.qid in unfinished]
         for q, it in unfinished.items()
     }
     best: dict[str, tuple[int, str | None]] = {}
@@ -790,15 +914,32 @@ def _critical_path(nodes: list[Item], tree: Tree) -> set[tuple[str, str]]:
     return path
 
 
+def _board_members(tree: Tree, container: Item) -> list[Item]:
+    """The items drawn inside a container: a group's parts, or a sub-project's items.
+
+    A group inside a sub-project is not drawn; its parts stand for it.
+    """
+    if container.parts:
+        return tree.part_items(container)
+    return [c for c in tree.projects[container.subproject].items if c.state != "cancelled" and not c.parts]
+
+
+def _stack_text(item: Item) -> str:
+    """The open PR's base when it is another item's branch, and the stack warnings."""
+    if item.stack_warnings:
+        return "; ".join(item.stack_warnings)
+    return f"stacked on {item.base['label']}" if item.base and item.base["label"] else ""
+
+
 def render_dot(tree: Tree, project: Project) -> str:
     own = [it for it in project.items if it.state != "cancelled"]
     clusters: dict[str, list[Item]] = {}
     drawn_cluster_items: dict[str, Item] = {}
     for it in own:
-        if it.subproject:
-            clusters[it.qid] = [c for c in tree.projects[it.subproject].items if c.state != "cancelled"]
+        if it.container:
+            clusters[it.qid] = _board_members(tree, it)
             drawn_cluster_items[it.qid] = it
-    drawn: dict[str, Item] = {it.qid: it for it in own if not it.subproject}
+    drawn: dict[str, Item] = {it.qid: it for it in own if not it.container and not it.part_of}
     for members in clusters.values():
         drawn.update({c.qid: c for c in members})
     external: dict[str, Item] = {}
@@ -812,6 +953,9 @@ def render_dot(tree: Tree, project: Project) -> str:
             member = members[-1] if as_source else members[0]
             attr = "ltail" if as_source else "lhead"
             return _node_id(member.qid), f'{attr}="cluster_{_node_id(item.qid)}"'
+        parts = tree.part_items(item) if item.parts else []
+        if parts:
+            return endpoint(parts[-1] if as_source else parts[0], as_source)
         external[item.qid] = item
         return _node_id(item.qid), ""
 
@@ -837,7 +981,7 @@ def render_dot(tree: Tree, project: Project) -> str:
 
     critical = _critical_path(list(drawn.values()), tree)
     edges: list[str] = []
-    for item in own + [c for members in clusters.values() for c in members]:
+    for item in [it for it in own if not it.part_of] + [c for members in clusters.values() for c in members]:
         for ref in item.depends_on:
             dep = tree.resolve(ref, item.project)
             src, src_attr = endpoint(dep, True)
@@ -863,14 +1007,14 @@ def render_dot(tree: Tree, project: Project) -> str:
         '  edge [fontname="PingFang TC", fontsize=10];',
         "",
     ]
-    out += [node_line(it, "  ") for it in own if not it.subproject]
+    out += [node_line(it, "  ") for it in own if not it.container and not it.part_of]
     for qid, members in clusters.items():
         holder = drawn_cluster_items[qid]
-        child = tree.projects[holder.subproject]
+        title = tree.projects[holder.subproject].title if holder.subproject else holder.label
         out += [
             "",
             f"  subgraph cluster_{_node_id(qid)} {{",
-            f'    label="[{_status_text(holder)}] {_dot_str(child.title)}";',
+            f'    label="[{_status_text(holder)}] {_dot_str(title)}";',
             '    style="dashed"; color="#999999"; fontcolor="#555555"; fontsize=11;',
         ]
         out += [node_line(c, "    ") for c in members]
@@ -906,6 +1050,8 @@ def render_table(tree: Tree, project: Project) -> str:
         status = _status_text(item)
         if _pr_refs(item):
             status += f" ({_pr_refs(item)})"
+        if _stack_text(item):
+            status += f"; {_stack_text(item)}"
         if item.optional:
             status += ", optional"
         if item.note:
@@ -913,7 +1059,10 @@ def render_table(tree: Tree, project: Project) -> str:
         title = item.title.replace("\n", " ").replace("|", "\\|")
         if item.subproject:
             title = title or tree.projects[item.subproject].title
-        rows.append(f"| {item.label} | {title} | {', '.join(deps) or 'main'} | {status} |")
+        if item.parts:
+            parts = ", ".join(it.label for it in tree.part_items(item))
+            title = f"{title} (split into {parts})" if title else f"Split into {parts}"
+        rows.append(f"| {item.label} | {title} | {', '.join(deps) or ('—' if item.parts else 'main')} | {status} |")
     return "\n".join(rows) + "\n"
 
 
@@ -931,7 +1080,7 @@ def _link(target: Path, base: Path, text: str) -> str:
 def render_page(tree: Tree, project: Project) -> str:
     """The generated management page of one project."""
     page = page_path(project)
-    live = [it for it in project.items if it.state != "cancelled"]
+    live = _counted_items(project)
     lines = [f"# {project.title}", ""]
     lines.append(
         f"_Generated by `projects.py sync` from `{project.path.name}` ({date.today().isoformat()}). Edit the YAML, not this page._"
@@ -1099,9 +1248,19 @@ def link_pr(project_id: str, item_id: str, number: int, root: Path = PROJECTS_RO
     item = project.item(item_id) if project else None
     if item is None or item.subproject:
         raise ProjectError(f"unknown item {project_id}:{item_id}")
+    if item.parts:
+        raise ProjectError(f"{project_id}:{item_id} is a group; record the PR on its part, one of {item.parts}")
     if number in item.prs:
         work_status_path(project, item).unlink(missing_ok=True)
         return project.path
+    if item.prs:
+        states = fetch_pr_states(tree, max_age_s=0)
+        repo = _repo_of(tree, project)
+        live = [n for n in item.prs if (states.get(f"{repo}#{n}") or {}).get("state") in ("OPEN", "MERGED")]
+        if live:
+            raise ProjectError(
+                f"{project_id}:{item_id} already has {', '.join(f'#{n}' for n in live)}; an item carries one PR. "
+                f"If the PR was split, run: projects.py split {project_id} {item_id} <part id>=<PR> ... (in merge order)")
     before = project.path.read_text()
     lines = before.split("\n")
     start, end = _item_line_range(lines, item_id, project.path)
@@ -1161,6 +1320,8 @@ def block_item(project_id: str, item_id: str, refs: list[str], root: Path = PROJ
     item = project.item(item_id) if project else None
     if item is None or item.subproject:
         raise ProjectError(f"unknown item {project_id}:{item_id}")
+    if item.parts:
+        raise ProjectError(f"{project_id}:{item_id} is a group; block the parts that wait: {item.parts}")
     if item.state in ("cancelled", "done"):
         raise ProjectError(f"{project_id}:{item_id} is {item.state}")
     if not refs:
@@ -1204,6 +1365,97 @@ def block_item(project_id: str, item_id: str, refs: list[str], root: Path = PROJ
         state_files.write_text(project.path, before)
         if status_before is not None:
             state_files.write_text(status_path, status_before)
+        raise
+    return project.path
+
+
+_PART_ID = re.compile(r"[A-Za-z0-9][\w.-]*")
+_PR_TAGS = re.compile(r"^(\[[^\]]*\]\s*)+")
+
+
+def _pr_heads(repo: str, numbers: list[int]) -> dict[int, dict]:
+    """{number: {title, headRefName}} from GitHub; empty when GitHub cannot be reached."""
+    owner, name = repo.split("/", 1)
+    fields = " ".join(f"p{n}: pullRequest(number: {n}) {{ title headRefName }}" for n in numbers)
+    query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+    try:
+        data = triage._graphql(query, owner=owner, name=name)["repository"]
+    except triage.TriageError:
+        return {}
+    return {n: data[f"p{n}"] for n in numbers if data.get(f"p{n}")}
+
+
+def split_item(project_id: str, item_id: str, parts: list[tuple[str, int]], root: Path = PROJECTS_ROOT) -> Path:
+    """Turn a PR item into a group whose parts each carry one of the PRs it was split into.
+
+    `parts` lists (part id, PR number) in merge order: the first part takes the
+    item's depends_on and after, and each later part depends on the one before
+    it. Edit a part's depends_on afterwards when it can merge earlier. Every PR
+    the item already names must go to a part, so no PR drops off the page. The
+    item keeps its id, label, title, note, brief, and session; references to
+    it now wait for all of its parts. Each part's title and branch come from
+    its PR on GitHub when GitHub answers. The project file is restored when
+    the edited tree fails to check.
+    """
+    tree = load_tree(root)
+    project = tree.projects.get(project_id)
+    item = project.item(item_id) if project else None
+    if item is None:
+        raise ProjectError(f"unknown item {project_id}:{item_id}")
+    if item.container or item.part_of:
+        raise ProjectError(f"{project_id}:{item_id} is a {'part' if item.part_of else 'group or sub-project'}; only a PR item can be split")
+    if item.state in ("cancelled", "done"):
+        raise ProjectError(f"{project_id}:{item_id} is {item.state}")
+    if len(parts) < 2:
+        raise ProjectError("a split needs at least two parts")
+    ids = [pid for pid, _ in parts]
+    numbers = [n for _, n in parts]
+    if len(set(ids)) != len(ids) or len(set(numbers)) != len(numbers):
+        raise ProjectError("each part needs its own id and its own PR")
+    bad = [pid for pid in ids if not _PART_ID.fullmatch(pid)]
+    if bad:
+        raise ProjectError(f"part ids {bad} must be letters, digits, '.', '_', or '-'")
+    taken = [pid for pid in ids if project.item(pid)]
+    if taken:
+        raise ProjectError(f"{project.path}: item ids {taken} already exist")
+    owners = {n: other for other in project.items if other is not item for n in other.prs}
+    claimed = [f"#{n} ({owners[n].label})" for n in numbers if n in owners]
+    if claimed:
+        raise ProjectError(f"{', '.join(claimed)} already belong to other items")
+    unassigned = [n for n in item.prs if n not in numbers]
+    if unassigned:
+        raise ProjectError(f"{project_id}:{item_id} also names {', '.join(f'#{n}' for n in unassigned)}; give each to a part")
+    repo = _repo_of(tree, project)
+    heads = _pr_heads(repo, numbers) if repo else {}
+
+    before = project.path.read_text()
+    lines = before.split("\n")
+    start, end = _item_line_range(lines, item_id, project.path)
+    key_of = lambda line: line.strip().split(":", 1)[0]
+    body = lines[start + 1 : end]
+    kept = GROUP_KEYS - {"id", "parts"}
+    group = [lines[start]] + [l for l in body if l.strip().startswith("#") or key_of(l) in kept]
+    group.append(f"    parts: [{', '.join(_yaml_str(pid) for pid in ids)}]")
+    inherited = [l for l in body if key_of(l) in ("depends_on", "after")]
+    stem = item.label[: -len(item_id)] if item.label.endswith(item_id) else f"{item.label} "
+    new = []
+    for i, (pid, number) in enumerate(parts):
+        pr = heads.get(number, {})
+        new.append(f"  - id: {_yaml_str(pid)}")
+        new.append(f"    label: {_yaml_str(stem + pid)}")
+        title = _PR_TAGS.sub("", pr.get("title") or "").strip()
+        if title:
+            new.append(f"    title: {_yaml_str(title)}")
+        new.append(f"    prs: [{number}]")
+        if pr.get("headRefName"):
+            new.append(f"    branch: {pr['headRefName']}")
+        new += inherited if i == 0 else [f"    depends_on: [{_yaml_str(ids[i - 1])}]"]
+    lines[start:end] = group + new
+    try:
+        state_files.write_text(project.path, "\n".join(lines))
+        load_tree(root)
+    except Exception:
+        state_files.write_text(project.path, before)
         raise
     return project.path
 
@@ -1267,48 +1519,57 @@ def item_json(item: Item) -> dict:
         "optional": item.optional,
         "note": item.note,
         "subproject": item.subproject,
+        "parts": item.parts,
+        "part_of": item.part_of,
+        "base": item.base,
+        "stack_warnings": item.stack_warnings,
         "counts": item.counts,
         "work": work_status(item),
     }
 
 
 def graph_json(tree: Tree, project: Project) -> dict:
-    """Nodes and edges of one project's board: its items, with sub-projects expanded one level.
+    """Nodes and edges of one project's board: its items, with containers expanded one level.
 
-    A sub-project item is replaced by its own items; an edge to it goes to the
-    items that depend on nothing inside it, and an edge from it leaves from the
-    items nothing inside it depends on. Items of other projects that a drawn
-    item names are added as external nodes.
+    A sub-project item is replaced by its own items, and a group by its parts;
+    an edge to a container goes to the members that depend on nothing inside
+    it, and an edge from it leaves from the members nothing inside it depends
+    on. Items of other projects that a drawn item names are added as external
+    nodes. A group's last part carries the group's brief and PR session until
+    it has a brief of its own, since the session that split the PR goes on
+    from there.
     """
     own = [it for it in project.items if it.state != "cancelled"]
     nodes: dict[str, tuple[Item, str | None]] = {}
     expanded: dict[str, list[Item]] = {}
     for it in own:
-        if it.subproject:
-            child = tree.projects[it.subproject]
-            members = [c for c in child.items if c.state != "cancelled"]
+        if it.container:
+            members = _board_members(tree, it)
             expanded[it.qid] = members
+            title = tree.projects[it.subproject].title if it.subproject else it.label
             for c in members:
-                nodes[c.qid] = (c, child.title)
-        else:
+                nodes[c.qid] = (c, title)
+        elif not it.part_of:
             nodes[it.qid] = (it, None)
     external: dict[str, Item] = {}
 
     def ends(item: Item, as_source: bool) -> list[str]:
         if item.qid in nodes:
             return [item.qid]
-        members = expanded.get(item.qid)
+        members = expanded.get(item.qid) or (tree.part_items(item) if item.parts else None)
         if members:
             inside = {m.qid for m in members}
-            deps = {m.qid: {tree.resolve(r, m.project).qid for r in m.depends_on} & inside for m in members}
+            deps = {m.qid: {d.qid for d in tree.leaf_deps(m)} & inside for m in members}
             if as_source:
                 needed = set().union(*deps.values())
-                return [m.qid for m in members if m.qid not in needed] or [members[-1].qid]
-            return [m.qid for m in members if not deps[m.qid]] or [members[0].qid]
+                picked = [m for m in members if m.qid not in needed] or [members[-1]]
+            else:
+                picked = [m for m in members if not deps[m.qid]] or [members[0]]
+            return [q for m in picked for q in ends(m, as_source)]
         external[item.qid] = item
         return [item.qid]
 
-    holders = [it for it in own if not it.subproject] + [c for ms in expanded.values() for c in ms]
+    holders = [it for it in own if not it.container and not it.part_of] + [c for ms in expanded.values() for c in ms]
     holders += [it for it in own if it.subproject and not expanded.get(it.qid)]
     critical = _critical_path([n for n, _ in nodes.values()], tree)
     edges: dict[tuple[str, str], dict] = {}
@@ -1325,6 +1586,15 @@ def graph_json(tree: Tree, project: Project) -> dict:
                     if src != dst and (src, dst) not in edges:
                         edges[(src, dst)] = {"from": src, "to": dst, "kind": "after", "label": note, "critical": False}
 
+    carriers: dict[str, Item] = {}
+    groups = {it.project.item(it.part_of).qid: it.project.item(it.part_of) for it, _ in nodes.values() if it.part_of}
+    for it in groups.values():
+        members = tree.part_items(it)
+        if members and brief_path(it.project, it).exists():
+            needed = {d.qid for m in members for d in tree.leaf_deps(m)}
+            sinks = [m for m in members if m.qid not in needed] or members
+            carriers[sinks[-1].qid] = it
+
     def node_json(item: Item, group: str | None, outside: bool) -> dict:
         data = item_json(item)
         brief = brief_path(item.project, item)
@@ -1336,6 +1606,14 @@ def graph_json(tree: Tree, project: Project) -> dict:
             brief=str(brief),
             brief_exists=brief.exists(),
         )
+        holder = carriers.get(item.qid)
+        if holder and not brief.exists():
+            data.update(
+                session_item={"id": holder.id, "label": holder.label, "title": holder.title},
+                brief=str(brief_path(holder.project, holder)),
+                brief_exists=True,
+                work=data["work"] or work_status(holder),
+            )
         return data
 
     out = [node_json(it, group, False) for it, group in nodes.values()]
@@ -1633,7 +1911,7 @@ def work_status(item: Item) -> dict | None:
 
 def tree_json(tree: Tree) -> dict:
     def project_json(project: Project) -> dict:
-        live = [it for it in project.items if it.state != "cancelled"]
+        live = _counted_items(project)
         items = []
         for it in project.items:
             data = item_json(it)
@@ -1684,7 +1962,7 @@ def _print_status(tree: Tree, project: Project, depth: int = 0, sessions: dict |
         sessions = review_sessions.find_project_sessions()
     slots = sessions.get(project.id, {"items": {}})
     pad = "  " * depth
-    live = [it for it in project.items if it.state != "cancelled"]
+    live = _counted_items(project)
     print(f"{pad}{project.id}  {project.title}  {sum(it.status == 'done' for it in live)}/{len(live)} done")
     for role in ("design", "manager"):
         if role in slots:
@@ -1694,12 +1972,14 @@ def _print_status(tree: Tree, project: Project, depth: int = 0, sessions: dict |
         work = work_status(item)
         state = item_session_state(session, work)
         status_text = "Started" if session and item.status == "todo" else _status_text(item)
-        line = f"{pad}  [{status_text}] {item.label}"
+        line = f"{pad}  {'  ' if item.part_of else ''}[{status_text}] {item.label}"
         if _pr_refs(item):
             line += f" {_pr_refs(item)}"
         if item.title:
             line += "  " + " ".join(item.title.split())
-        if item.status == "todo" and item.blockers and not item.subproject and not (work and work["state"] == "blocked"):
+        if _stack_text(item):
+            line += f"  — {_stack_text(item)}"
+        if item.status == "todo" and item.blockers and not item.container and not (work and work["state"] == "blocked"):
             line += "  — blocked by " + ", ".join(_ref_text(tree, b, project) for b in item.blockers)
         if session and item.status != "done":
             line += f"  — session {session['session_id'][:8]}: {state}"
@@ -1733,6 +2013,11 @@ def main(argv: list[str]) -> int:
     block.add_argument("project")
     block.add_argument("item")
     block.add_argument("refs", nargs="+", metavar="ref", help="item id, or <project>:<item> in another project")
+    split = sub.add_parser("split", help="turn a PR item into a group of the PRs it was split into")
+    split.add_argument("project")
+    split.add_argument("item")
+    split.add_argument("parts", nargs="+", metavar="part=PR",
+                       help="new item id and its PR number, in merge order, e.g. 2.1=101 2.2=102")
     sync = sub.add_parser("sync", help="regenerate each project's management page <id>.md")
     sync.add_argument("project", nargs="?")
     sync.add_argument("--dry-run", action="store_true", help="print a diff instead of writing")
@@ -1750,6 +2035,18 @@ def main(argv: list[str]) -> int:
             tree = load_with_status(max_age_s=0)
             write_pages(tree)
             print(f"{args.project}:{args.item} now waits for {', '.join(args.refs)} ({path})")
+            return 0
+        if args.command == "split":
+            pairs = []
+            for spec in args.parts:
+                pid, _, number = spec.partition("=")
+                if not pid or not number.lstrip("#").isdigit():
+                    raise ProjectError(f"'{spec}': write each part as <id>=<PR number>")
+                pairs.append((pid, int(number.lstrip("#"))))
+            path = split_item(args.project, args.item, pairs)
+            tree = load_with_status(max_age_s=0)
+            write_pages(tree)
+            print(f"split {args.project}:{args.item} into {', '.join(p for p, _ in pairs)} in {path}")
             return 0
         if args.command == "check":
             tree = load_tree()

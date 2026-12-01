@@ -192,6 +192,8 @@ class PrepareJobs(BackgroundJobs):
         item = project.item(item_id) if project else None
         if item is None or item.subproject:
             raise projects.ProjectError(f"unknown item {project_id}:{item_id}")
+        if item.parts:
+            raise projects.ProjectError(f"{item.qid} is a group; prepare one of its parts: {item.parts}")
         if item.state in ("cancelled", "done"):
             raise projects.ProjectError(f"{item.qid} is {item.state}; there is nothing to prepare")
         current = self.running(item.qid)

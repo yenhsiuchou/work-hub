@@ -176,8 +176,8 @@ starting the server to pick another model.
 The **Projects** tab tracks design projects as a tree. Management lives apart
 from the design docs: each project is a `<id>.project.yaml` under
 `<notes_root>/projects` (override with `PROJECTS_ROOT`) whose `doc` links
-its design doc; the tool never edits a design doc. Items are PRs or sub-projects; status comes
-from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
+its design doc; the tool never edits a design doc. Items are PRs, sub-projects, or groups;
+status comes from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
 `state` (`cancelled`, `wip`, `done`).
 
 - `projects.py` is the CLI and module: `check`, `status [id] [--refresh]`,
@@ -210,6 +210,17 @@ from `gh` (merged / open / draft / approved), a local branch (WIP), or a manual
   The item's card shows the state; `needs_you` questions, an unreadable file, a session silent for
   6 hours, and a `blocked` item whose blockers are all done appear under **Needs you** with a button
   to open the session.
+- An item carries one PR. When a PR is split, `projects.py split <project>
+  <item> <part>=<PR>...` (parts in merge order) adds one item per PR and turns
+  the item into a group (`parts:`): it keeps its id, label, brief, and
+  session, and a reference to it waits for every part. The board draws the
+  parts in one group, each with its own status; the last part carries the
+  group's session until it has a brief of its own. `link-pr` refuses a
+  second open or merged PR on an item and points to `split`.
+- Each open PR shows the item it is stacked on (its base branch is that
+  item's PR branch, from `gh`). A card warns when the stack and `depends_on`
+  disagree: stacked on an item it does not wait for (it can move to the
+  default branch and merge first), or stacked on a merged PR (rebase).
 - `projects.py block <project> <item> <ref>...` makes an item wait for other
   items: it adds them to the item's `depends_on` and, when its PR session has
   a status file, sets the file to `blocked` with its questions cleared. A

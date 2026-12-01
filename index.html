@@ -169,6 +169,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .invariants { margin: 0 0 8px; font-size: 12px; display: grid; gap: 2px; }
 .card .work { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .work.needs_you, .card .work.invalid, .card .work.stale, .card .work.waiting { color: var(--med); font-weight: 600; }
+.card .work.stack { color: var(--med); }
 .card .work.interrupted { color: var(--low); background: var(--med-bg); font-weight: 600; }
 .build-slots { font-size: 12px; margin: 0 0 8px; color: var(--muted); }
 .build-slots b { color: var(--text, inherit); }
@@ -1147,10 +1148,10 @@ function itemAction(n) {
   if (n.subproject) {
     action = el("button", { onclick: () => { selectProject(n.subproject); renderProjects(); } }, "Open");
   } else if (n.status !== "done" && n.status !== "cancelled") {
-    const session = (((projectData.sessions || {})[n.project_id] || {}).items || {})[n.id];
+    const session = itemSession(n);
     const job = (projectData.prepare || {})[n.qid];
     if (session || n.brief_exists) {
-      action = projectSessionButton(session, "Start", "Open", itemPrompt(n.project_id, n));
+      action = projectSessionButton(session, "Start", "Open", itemPrompt(n.project_id, sessionTarget(n)));
     } else if (job && job.status === "running") {
       action = el("button", { disabled: "", title: "Writing the brief and setting up the worktree" }, "Preparing…");
     } else {
@@ -1175,10 +1176,13 @@ function boardCard(n, project) {
   const pillText = statusText + (agentRun ? (agentRun.state === "stalled" ? " · review stalled" : " · agents reviewing") : "");
   const work = n.work;
   const sessionState = itemSessionState(n);
-  const group = n.external ? `from ${n.project_title}` : n.group;
+  const stackedOn = n.base && n.base.label ? `on ${n.base.label}` : "";
+  const group = [n.external ? `from ${n.project_title}` : n.group, stackedOn].filter(Boolean).join(" · ");
   const tip = [`${n.label}: ${n.title.replace(/\n/g, " ")}`, `Status: ${n.status_text}`,
     n.blockers.length && n.status === "todo" ? `Blocked by: ${n.blockers.join(", ")}` : "",
-    n.branch ? `Branch: ${n.branch}` : "", n.note || "",
+    n.branch ? `Branch: ${n.branch}` : "", n.base ? `Base: ${n.base.branch}${n.base.label ? ` (${n.base.label})` : ""}` : "",
+    ...n.stack_warnings.map((w) => `⚠ ${w}`),
+    n.session_item ? `Session: ${n.session_item.label}'s, which split into its parts` : "", n.note || "",
     work ? `Session: ${workText(work)}${work.step ? ` — ${work.step}` : ""}` : "",
     ...(work ? work.questions.map((q) => `? ${q}`) : [])].filter(Boolean).join("\n");
   return el("div", { class: `card ${cardClass(n)} ${n.optional ? "optional" : ""} ${n.external ? "external" : ""} ${n.group ? "grouped" : ""}`, title: tip, "data-qid": n.qid },
@@ -1187,7 +1191,8 @@ function boardCard(n, project) {
     el("div", { class: "ctitle" }, n.title.replace(/\n/g, " ")),
     sessionState === "interrupted" ? el("div", { class: "work interrupted" }, "Session interrupted — open it and say continue")
       : work ? el("div", { class: `work ${work.state} ${work.stale ? "stale" : ""}` }, workText(work) + (work.step ? ` · ${work.step}` : ""))
-      : session && n.status !== "done" ? el("div", { class: `work ${sessionState}` }, SESSION_TEXT[sessionState]) : null,
+      : session && n.status !== "done" ? el("div", { class: `work ${sessionState}` }, SESSION_TEXT[sessionState])
+      : n.stack_warnings.length ? el("div", { class: "work stack" }, `⚠ ${n.stack_warnings[0]}`) : null,
     el("div", { class: "foot" }, el("span", { class: "pill" }, pillText), action));
 }
 
@@ -1357,8 +1362,15 @@ function renderDesign(project) {
 
 // An item someone already started has a PR session or a status file; "ready
 // to start" no longer needs the user, the session's own status does.
+// The item whose brief and session a card opens: itself, or, for the last part
+// of a split PR that has no brief of its own, the group that was split.
+function sessionTarget(n) {
+  return n.session_item ? { ...n, ...n.session_item } : n;
+}
+
 function itemSession(n) {
-  return (((projectData.sessions || {})[n.project_id] || {}).items || {})[n.id] || null;
+  const items = ((projectData.sessions || {})[n.project_id] || {}).items || {};
+  return items[n.id] || (n.session_item && items[n.session_item.id]) || null;
 }
 
 function itemStarted(n) {
