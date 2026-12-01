@@ -8,18 +8,22 @@
 :root {
   --bg: #ffffff; --panel: #f6f7f9; --border: #e3e5e8; --text: #1f2328; --muted: #656d76;
   --accent: #0b6bcb; --accent-text: #ffffff;
-  --pr: #6e40c9; --pr-bg: #f1ebff;
   --need: #1b7fa8; --need-bg: #e3f4fb;
   --exp: #4f55c8; --exp-bg: #eeeffc;
   --high: #1a7f37; --high-bg: #dafbe1; --med: #9a6700; --med-bg: #fff8c5; --low: #656d76; --low-bg: #eef0f2;
   --warn: #cf222e; --warn-bg: #ffebe9; --merge: #1f883d;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s-other: #a0a6ad;
+  /* Item progress from Ready to Done: one OKLCH ramp with even hue steps, purple through blue and cyan
+     to green. It stays clear of red and pink, which Closed and warnings use. --st-*-ink is the pill text. */
+  --st-ready: oklch(0.56 0.18 300); --st-wip: oklch(0.58 0.17 269); --st-draft: oklch(0.62 0.135 238);
+  --st-review: oklch(0.68 0.115 207); --st-approved: oklch(0.72 0.13 176); --st-done: oklch(0.66 0.17 145);
+  --st-ready-ink: #ffffff; --st-wip-ink: #ffffff; --st-draft-ink: #ffffff;
+  --st-review-ink: #1f2328; --st-approved-ink: #1f2328;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1e1e1e; --panel: #252526; --border: #3a3d41; --text: #d4d4d4; --muted: #9da3ab;
     --accent: #3794ff; --accent-text: #ffffff;
-    --pr: #b49cf5; --pr-bg: #2d2745;
     --need: #4fb3d9; --need-bg: #17303b;
     --exp: #9fa4f0; --exp-bg: #262840;
     --high: #73c991; --high-bg: #1f3a28; --med: #e2c08d; --med-bg: #3d3420; --low: #9da3ab; --low-bg: #2d2f33;
@@ -137,8 +141,14 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .card.done { background: var(--high-bg); border-color: transparent; }
 .card.done .pill { background: transparent; color: var(--high); }
 .card.progress { background: var(--med-bg); border-color: var(--med); }
-.card.pr { background: var(--pr-bg); border-color: var(--pr); }
-.card.pr .pill { background: var(--pr); color: var(--bg); }
+.card.st-ready { --st: var(--st-ready); --st-ink: var(--st-ready-ink); } .card.st-wip { --st: var(--st-wip); --st-ink: var(--st-wip-ink); }
+.card.st-draft { --st: var(--st-draft); --st-ink: var(--st-draft-ink); } .card.st-review { --st: var(--st-review); --st-ink: var(--st-review-ink); }
+.card.st-approved { --st: var(--st-approved); --st-ink: var(--st-approved-ink); } .card.st-done { --st: var(--st-done); }
+.card.st-wip, .card.st-draft, .card.st-review, .card.st-approved, .card.st-done {
+  background: color-mix(in oklab, var(--st) 16%, var(--bg)); border-color: var(--st); }
+.card.st-ready { background: var(--bg); border: 2.5px solid var(--st); }
+.card.st-ready .pill, .card.st-wip .pill, .card.st-draft .pill, .card.st-review .pill, .card.st-approved .pill { background: var(--st); color: var(--st-ink); }
+.card.st-done .pill { background: transparent; color: var(--st); }
 .card.progress .pill { background: var(--med); color: var(--bg); }
 .card.ready { background: var(--bg); border: 2px solid var(--accent); }
 .card.ready .pill { background: var(--accent); color: var(--accent-text); }
@@ -151,7 +161,12 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .board-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin-top: 4px; }
 .board-legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1.5px solid var(--border); }
 .board-legend .l-progress::before { background: var(--med-bg); border-color: var(--med); }
-.board-legend .l-pr::before { background: var(--pr-bg); border-color: var(--pr); }
+.board-legend .l-st-ready::before { border: 2px solid var(--st-ready); }
+.board-legend .l-st-done::before { background: var(--st-done); border-color: var(--st-done); }
+.board-legend .l-wip::before { background: var(--st-wip); border-color: var(--st-wip); }
+.board-legend .l-draft::before { background: var(--st-draft); border-color: var(--st-draft); }
+.board-legend .l-review::before { background: var(--st-review); border-color: var(--st-review); }
+.board-legend .l-approved::before { background: var(--st-approved); border-color: var(--st-approved); }
 .board-legend .l-ready::before { border: 2px solid var(--accent); }
 .board-legend .l-todo::before { background: var(--panel); }
 .board-legend .l-done::before { background: var(--high-bg); border-color: transparent; }
@@ -1074,13 +1089,12 @@ function openDoc(file) {
 const CARD_W = 236, CARD_H = 108, COL_GAP = 72, ROW_GAP = 18, BAND_H = 24;
 let showDoneItems = store("work-hub-show-done") === "1";
 
+// An item's color class, along Ready -> Local WIP -> Draft -> In review -> Approved -> Done.
 function cardClass(n) {
-  if (n.status === "todo" && itemSession(n)) return "progress";
-  if (n.ready) return "ready";
-  if (n.status === "done") return "done";
+  if (n.status === "todo" && itemSession(n)) return "st-wip";
+  if (n.ready) return "st-ready";
+  if (["done", "wip", "draft", "review", "approved"].includes(n.status)) return `st-${n.status}`;
   if (n.status === "closed") return "closed";
-  if (["review", "approved", "draft"].includes(n.status)) return "pr";
-  if (n.status === "wip") return "progress";
   return "todo";
 }
 
@@ -1221,8 +1235,9 @@ function renderBoard(project) {
   if (!nodes.length) return el("div", {}, summary, el("div", { class: "empty" }, "Everything is done."));
 
   const legend = el("div", { class: "board-legend" },
-    el("span", { class: "l-progress" }, "In progress"), el("span", { class: "l-pr" }, "PR open"), el("span", { class: "l-ready" }, "Ready"),
-    el("span", { class: "l-todo" }, "Waiting"), el("span", { class: "l-done" }, "Done"),
+    el("span", { class: "l-todo" }, "Waiting"), el("span", { class: "l-st-ready" }, "Ready"), el("span", { class: "l-wip" }, "Local WIP"),
+    el("span", { class: "l-draft" }, "Draft"), el("span", { class: "l-review" }, "In review"), el("span", { class: "l-approved" }, "Approved"),
+    el("span", { class: "l-st-done" }, "Done"),
     el("span", { class: "l-critical" }, "Longest remaining chain"), el("span", {}, "Dashed card = optional; dashed line = order only; hover a card to see its links"));
   return el("div", {}, summary, drawBoard(nodes, edges, (n) => boardCard(n, project)), legend);
 }

@@ -847,9 +847,13 @@ STATUS_TEXT = {
     "todo": "Not started",
     "cancelled": "Cancelled",
 }
-STYLE = {  # fillcolor, color, fontcolor
-    "done": ("#d8f0d8", "#3a8a3a", "#000000"),
-    "progress": ("#ffe08a", "#b8860b", "#000000"),
+STYLE = {  # fillcolor, color, fontcolor; the Work Hub board's --st-* ramp in hex
+    "ready": ("#e4d9f4", "#8654cc", "#000000"),
+    "wip": ("#d9e0f8", "#5270de", "#000000"),
+    "draft": ("#cae7f4", "#0c90cd", "#000000"),
+    "review": ("#caedf0", "#0dacbc", "#000000"),
+    "approved": ("#cdf1ea", "#1dbfa1", "#000000"),
+    "done": ("#d5edd7", "#3fac4a", "#000000"),
     "closed": ("#f6d0d0", "#b03a3a", "#000000"),
     "todo": ("#eeeeee", "#999999", "#555555"),
 }
@@ -867,10 +871,8 @@ def _status_text(item: Item) -> str:
 def _style_key(status: str) -> str:
     if status == "done":
         return "done"
-    if status == "closed":
-        return "closed"
-    if status in IN_PROGRESS:
-        return "progress"
+    if status in STYLE:
+        return status
     return "todo"
 
 
@@ -960,7 +962,7 @@ def render_dot(tree: Tree, project: Project) -> str:
         return _node_id(item.qid), ""
 
     def node_line(item: Item, indent: str, outside: bool = False) -> str:
-        fill, color, font = STYLE[_style_key(item.status)]
+        fill, color, font = STYLE["ready" if item.ready else _style_key(item.status)]
         styles = ["rounded", "filled"]
         if item.optional:
             styles.append("dashed")
@@ -1031,9 +1033,11 @@ def render_dot(tree: Tree, project: Project) -> str:
         '    <table border="0" cellborder="0" cellspacing="2">',
         f'      <tr><td align="left"><font color="{CRITICAL}"><b>━━</b></font> longest remaining dependency chain</td></tr>',
         '      <tr><td align="left">- - → scheduling order only</td></tr>',
+        f'      <tr><td align="left" bgcolor="{STYLE["ready"][0]}"> Ready (thick border) </td></tr>',
+        *(f'      <tr><td align="left" bgcolor="{STYLE[key][0]}"> {STATUS_TEXT[key]} </td></tr>'
+          for key in ("wip", "draft", "review", "approved")),
         f'      <tr><td align="left" bgcolor="{STYLE["done"][0]}"> Done (merged) </td></tr>',
-        f'      <tr><td align="left" bgcolor="{STYLE["progress"][0]}"> In progress (WIP, draft, review) </td></tr>',
-        f'      <tr><td align="left" bgcolor="{STYLE["todo"][0]}"> Not started; thick border = ready </td></tr>',
+        f'      <tr><td align="left" bgcolor="{STYLE["todo"][0]}"> Not started </td></tr>',
         "    </table>>];",
         "}",
     ]
