@@ -106,8 +106,8 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   filled in. Once that session exists, the
   button becomes **Open analysis** and switches to it. Sessions are found the
   same way as review sessions, by the skill name and one PR number.
-- **Auto-merge** (My PRs; enabled once every review thread is resolved, as of
-  the last Refresh) hands the PR to a watcher in the server, which checks
+- **Auto-merge** (My PRs; enabled once the PR is approved and every review
+  thread is resolved, as of the last Refresh) hands the PR to a watcher in the server, which checks
   every 3 minutes:
   - A PR whose base is `main` gets GitHub auto-merge (squash). A stacked PR
     waits; when its parent merges, GitHub retargets it to `main`, and the
@@ -142,7 +142,7 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   `<notes_root>/reviews/<repo>/pr<n>/` holds an archived review of the PR, the
   prompt names its newest `final.md`. It does not resume the review session,
   because Claude Code drops the prompt when that session's tab is already
-  open. The reply stays unread. **Open** opens the PR and marks the
+  open. The reply stays unread. Clicking the title opens the PR and marks the
   reply read; **Mark read** only marks it. A newer reply brings the PR back. State:
   `data/replies_read.json`.
 - **Waiting on author** starts collapsed.

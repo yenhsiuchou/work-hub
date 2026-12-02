@@ -79,10 +79,6 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .actions { display: flex; gap: 6px; margin-top: 6px; }
 .actions button { font-size: 12px; padding: 1px 8px; }
 .done .title, .done .summary { opacity: .6; }
-.hidden-list { margin-top: 18px; color: var(--muted); }
-.hidden-list summary { cursor: pointer; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-.hidden-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
-.hidden-row button { font-size: 12px; padding: 1px 8px; }
 .empty { color: var(--muted); padding: 24px 0; }
 #toast {
   position: fixed; bottom: 14px; right: 16px; background: var(--text); color: var(--bg);
@@ -405,7 +401,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 
 <script>
 const $ = (id) => document.getElementById(id);
-let state = { result: null, job: { running: false }, hidden: {}, replies_read: {} };
+let state = { result: null, job: { running: false }, replies_read: {} };
 let sessions = {};
 let pollTimer = null;
 
@@ -646,10 +642,13 @@ function myCard(pr) {
     autoMergeButton = el("button", { onclick: () => setAutoMerge(pr, false), title: "Stop the watcher and disable auto-merge on GitHub" }, "Cancel auto-merge");
   } else if (pr.is_draft) {
     autoMergeButton = el("button", { class: "merge", disabled: "", title: "Mark the PR ready for review first" }, "Auto-merge");
-  } else if (pr.unresolved_threads) {
+  } else if (pr.approval !== "approved" || pr.unresolved_threads) {
+    const missing = [];
+    if (pr.approval !== "approved") missing.push("an approval");
+    if (pr.unresolved_threads) missing.push(`all review threads resolved (${pr.unresolved_threads} unresolved)`);
     autoMergeButton = el("button", {
       class: "merge", disabled: "",
-      title: `Resolve all review threads first (${pr.unresolved_threads} unresolved as of the last Refresh)`,
+      title: `Needs ${missing.join(" and ")}, as of the last Refresh`,
     }, "Auto-merge");
   } else {
     autoMergeButton = el("button", {
@@ -668,17 +667,7 @@ function myCard(pr) {
       el("div", { class: "reason" }, `→ ${MY_TURN[pr.my_turn] || pr.my_turn}`),
       el("div", { class: "actions" },
         sessionButton(pr, "verify-reviewer-comments", "Analyze comments", "Open analysis"),
-        autoMergeButton,
-        el("button", { onclick: open }, "Open"),
-        el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
-}
-
-async function setHidden(pr, hidden) {
-  const res = await post("/api/hide", { url: pr.url, number: pr.number, title: pr.title, hidden });
-  if (!res.ok) return toast("Hide failed");
-  state.hidden = res.data.hidden;
-  render();
-  toast(hidden ? `Hidden #${pr.number}` : `#${pr.number} comes back on the next Refresh`);
+        autoMergeButton)));
 }
 
 function card(pr, position) {
@@ -693,9 +682,7 @@ function card(pr, position) {
       pr.summary ? el("div", { class: "summary" }, pr.summary) : null,
       pr.reason ? el("div", { class: "reason" }, `→ ${pr.reason}`) : null,
       el("div", { class: "actions" },
-        sessionButton(pr, "cross-agent-review", "Start review", "Open review"),
-        el("button", { onclick: open }, "Open"),
-        el("button", { onclick: () => setHidden(pr, true), title: "Never show this PR until you unhide it" }, "Hide"))));
+        sessionButton(pr, "cross-agent-review", "Start review", "Open review"))));
 }
 
 // An author reply is unread until the user marks the newest one read.
@@ -764,18 +751,7 @@ function replyCard(reply) {
       reply.snippet ? el("div", { class: "summary" }, reply.snippet) : null,
       el("div", { class: "actions" },
         replySummaryButton(reply),
-        el("button", { onclick: openAndRead, title: "Open on GitHub and mark read" }, "Open"),
         el("button", { onclick: () => markReplyRead(reply), title: "Hide until the author replies again" }, "Mark read"))));
-}
-
-function hiddenSection() {
-  const entries = Object.entries(state.hidden || {});
-  if (!entries.length) return null;
-  return el("details", { class: "hidden-list" },
-    el("summary", {}, `Hidden (${entries.length})`),
-    entries.map(([url, info]) => el("div", { class: "hidden-row" },
-      el("span", {}, `#${info.number} ${info.title}`),
-      el("button", { onclick: () => setHidden({ url, number: info.number, title: info.title }, false) }, "Unhide"))));
 }
 
 // A section heading toggles its cards; the collapsed sections persist in this browser.
@@ -834,20 +810,18 @@ function render() {
     list.append(el("div", { class: "empty" }, "No data yet. Press Refresh."));
     return;
   }
-  const items = result.items.filter((p) => !(state.hidden || {})[p.url]);
+  const items = result.items;
   const active = items.filter((p) => p.turn !== "waiting_on_author");
   const waiting = items.filter((p) => p.turn === "waiting_on_author");
-  const mine = sortMyPrs((result.my_items || []).filter((p) => !(state.hidden || {})[p.url]));
+  const mine = sortMyPrs(result.my_items || []);
 
-  const replies = (result.replies || []).filter((r) => !(state.hidden || {})[r.url] && unreadReply(r.url))
+  const replies = (result.replies || []).filter((r) => unreadReply(r.url))
     .sort((a, b) => new Date(b.reply_at) - new Date(a.reply_at));
 
   if (mine.length) section(list, "mine", "My PRs", mine, (p) => myCard(p));
   if (replies.length) section(list, "replies", "Author replied", replies, (r) => replyCard(r));
   section(list, "review", "To review", active, (p, i) => card(p, i + 1), "Nothing waiting on you.");
   if (waiting.length) section(list, "waiting", "Waiting on author", waiting, (p, i) => card(p, active.length + i + 1), null, true);
-  const hidden = hiddenSection();
-  if (hidden) list.append(hidden);
 }
 
 async function loadSessions() {

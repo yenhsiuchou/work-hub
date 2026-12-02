@@ -22,7 +22,6 @@ import state_files
 TOOL_DIR = Path(__file__).resolve().parent
 DATA_DIR = TOOL_DIR / "data"
 RESULT_PATH = DATA_DIR / "latest.json"
-HIDDEN_PATH = DATA_DIR / "hidden.json"
 PROFILE_PATH = TOOL_DIR / "profile.md"
 # Used when profile.md is missing; profile.example.md shows the expected form.
 NO_PROFILE = "No reviewer profile is set. Rate domain fit medium for every PR."
@@ -567,11 +566,6 @@ def _ranking_key(prs: list[dict]) -> str:
     return hashlib.sha1(json.dumps(material).encode()).hexdigest()
 
 
-def load_hidden() -> dict:
-    """PR URLs the reviewer chose never to see, with the title shown when hiding."""
-    return json.loads(HIDDEN_PATH.read_text()) if HIDDEN_PATH.exists() else {}
-
-
 def load_result() -> dict | None:
     if RESULT_PATH.exists():
         return json.loads(RESULT_PATH.read_text())
@@ -581,18 +575,16 @@ def load_result() -> dict | None:
 def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dict:
     log(f"Fetching PRs from {', '.join(sources)} ...")
     viewer, raw_prs = fetch_prs(sources)
-    hidden = load_hidden()
-    raw_prs = [p for p in raw_prs if p["url"] not in hidden]
     log("Fetching my PRs assigned back to me ...")
     my_items_at = _iso(datetime.now(timezone.utc))
-    raw_my_prs = [p for p in fetch_my_prs() if p["url"] not in hidden]
+    raw_my_prs = fetch_my_prs()
     open_prs_by_repo = {}
     for repo in sorted({p["repository"]["nameWithOwner"] for p in raw_prs + raw_my_prs}):
         log(f"Fetching open PRs of {repo} for stack detection ...")
         open_prs_by_repo[repo] = fetch_open_prs(repo)
     prs = [summarize_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_prs]
     log(f"Fetching PRs I reviewed, open or closed in the last {CLOSED_REPLY_DAYS} days, for author replies ...")
-    reply_prs = {p["url"]: p for p in raw_prs + fetch_reviewed_prs_for_replies() if p["url"] not in hidden}
+    reply_prs = {p["url"]: p for p in raw_prs + fetch_reviewed_prs_for_replies()}
     replies = [r for r in (author_reply(p, viewer) for p in reply_prs.values()) if r]
     # The page orders these; it knows the auto-merge state and the analysis sessions.
     my_items = [summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs]
@@ -667,8 +659,7 @@ def refresh_my_prs() -> bool:
     if not load_result():
         return False
     my_items_at = _iso(datetime.now(timezone.utc))
-    hidden = load_hidden()
-    raw_my_prs = [p for p in fetch_my_prs() if p["url"] not in hidden]
+    raw_my_prs = fetch_my_prs()
     open_prs_by_repo = {repo: fetch_open_prs(repo) for repo in sorted({p["repository"]["nameWithOwner"] for p in raw_my_prs})}
     with state_files.file_lock(RESULT_PATH):
         result = load_result()

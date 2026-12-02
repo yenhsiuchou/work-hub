@@ -560,7 +560,6 @@ class Handler(BaseHTTPRequestHandler):
                     "job": JOB.snapshot(),
                     "replies_read": load_replies_read(),
                     "review_archives": reply_review_archives(result),
-                    "hidden": triage.load_hidden(),
                     "auto_merge": auto_merge.load_state(),
                     "pr_poll": PR_POLLER.snapshot(),
                 },
@@ -721,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("enabled"):
                 if url not in mine:
                     return self._json(HTTPStatus.BAD_REQUEST, {"error": "not one of my PRs"})
+                if mine[url]["approval"] != "approved":
+                    return self._json(HTTPStatus.BAD_REQUEST, {"error": "the PR is not approved"})
                 if mine[url]["unresolved_threads"]:
                     return self._json(HTTPStatus.BAD_REQUEST, {"error": "resolve all review threads first"})
                 state = auto_merge.request(url, mine[url]["number"], mine[url]["title"])
@@ -771,17 +772,6 @@ class Handler(BaseHTTPRequestHandler):
             except (projects.ProjectError, triage.TriageError) as exc:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return self._json(HTTPStatus.OK, {"id": project_id, "path": str(path)})
-
-        if self.path == "/api/hide":
-            hidden = triage.load_hidden()
-            key = str(body.get("url", ""))
-            if body.get("hidden"):
-                hidden[key] = {"number": body.get("number"), "title": str(body.get("title", ""))}
-            else:
-                hidden.pop(key, None)
-            triage.DATA_DIR.mkdir(exist_ok=True)
-            triage.HIDDEN_PATH.write_text(json.dumps(hidden, ensure_ascii=False, indent=1))
-            return self._json(HTTPStatus.OK, {"hidden": hidden})
 
         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
