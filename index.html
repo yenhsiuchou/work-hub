@@ -387,7 +387,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
   <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-retro">Retro</button><button id="tab-toolkit">Toolkit</button></span>
   <span id="pr-controls" style="display: contents">
   <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
-  <button id="rerank" title="Ask Claude to rank again even when nothing changed">Re-rank</button>
+  <button id="resummarize" title="Ask Claude to summarize every PR again even when its description did not change">Re-summarize</button>
   <label title="Also list unmerged PRs you have reviewed"><input type="checkbox" id="include-reviewed"> Include PRs I reviewed</label>
   </span>
   <span id="status"></span>
@@ -780,12 +780,11 @@ function section(list, key, title, items, renderItem, emptyText, defaultCollapse
 function renderStatus() {
   const { result, job } = state;
   $("refresh").disabled = job.running;
-  $("rerank").disabled = job.running || !result;
+  $("resummarize").disabled = job.running || !result;
   const parts = [];
   if (job.running) parts.push("Refreshing…");
   else if (result) {
     parts.push(`Updated ${ago(result.generated_at)}`);
-    parts.push(result.ranked_by === "claude" ? "ranked by Claude" : "ranked by signals only");
     if (result.my_items_at) parts.push(`My PRs checked ${ago(result.my_items_at)}`);
   }
   const pollError = ((state.pr_poll || {}).errors || {}).my_prs;
@@ -801,9 +800,9 @@ function render() {
   renderStatus();
 
   const logEl = $("log");
-  const lines = job.running || job.error ? job.log : (result && result.ranking_error ? ["Claude ranking failed, showing signal order:", result.ranking_error] : []);
+  const lines = job.running || job.error ? job.log : (result && result.annotation_error ? ["Claude summaries failed, showing description excerpts:", result.annotation_error] : []);
   logEl.style.display = lines.length ? "block" : "none";
-  logEl.className = job.error || (!job.running && result && result.ranking_error) ? "error" : "";
+  logEl.className = job.error || (!job.running && result && result.annotation_error) ? "error" : "";
   logEl.textContent = lines.join("\n");
 
   if (!result) {
@@ -853,14 +852,14 @@ async function load() {
   if (state.job.running) pollTimer = setTimeout(load, 1500);
 }
 
-async function refresh(forceRerank) {
-  const res = await post("/api/refresh", { includeReviewed: $("include-reviewed").checked, forceRerank });
+async function refresh(forceAnnotate) {
+  const res = await post("/api/refresh", { includeReviewed: $("include-reviewed").checked, forceAnnotate });
   if (!res.ok && res.status !== 409) toast("Refresh failed to start");
   load();
 }
 
 $("refresh").addEventListener("click", () => refresh(false));
-$("rerank").addEventListener("click", () => refresh(true));
+$("resummarize").addEventListener("click", () => refresh(true));
 $("include-reviewed").addEventListener("change", (e) => { e.target._touched = true; });
 // Reload the state each minute so auto-merge chips follow the watcher.
 setInterval(() => { if (!state.job.running) load(); }, 60000);

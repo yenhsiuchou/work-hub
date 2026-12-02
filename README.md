@@ -60,10 +60,11 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
 
 ## Use
 
-- **Refresh** fetches the PRs with `gh` and ranks them with `claude -p`.
-  When no PR head, description, or review state changed, it reuses the last
-  ranking and finishes in seconds; otherwise ranking takes about 1-2 minutes.
-- **Re-rank** asks Claude to rank again even when nothing changed.
+- **Refresh** fetches the PRs with `gh`, summarizes the new ones with
+  `claude -p`, and ranks them with a signal formula. A PR whose title,
+  description, and changed directories did not change keeps its summary, so a
+  refresh with no new PR finishes in seconds.
+- **Re-summarize** asks Claude to summarize every PR again.
 - While the server runs, a poller refetches PR states from GitHub every 3
   minutes, without ranking: the My PRs part of `data/latest.json` and the
   project PR states in `data/project_prs.json`. Both tabs read these files
@@ -149,7 +150,8 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
 
 ## Ranking
 
-Claude reads each PR's description and these signals, then orders them:
+A fixed formula (`priority_score` and `order_prs` in `triage.py`) orders the
+PRs from these signals:
 
 | Signal          | Source                                                          |
 | --------------- | --------------------------------------------------------------- |
@@ -160,16 +162,27 @@ Claude reads each PR's description and these signals, then orders them:
 
 Edit `profile.md` to change what counts as my domain; git ignores it, and
 `profile.example.md` shows its form. Without it, every PR gets medium domain
-fit. If `claude -p` fails, the page shows the error and falls back to a fixed signal formula
-(`fallback_score` in `triage.py`).
+fit.
 
-The ranking runs on `claude-sonnet-5-5`; set `PR_TRIAGE_MODEL` before
+PRs waiting on their author go last. A PR ranks at least as high as the PRs
+stacked above it, so the bottom of a stack comes first. Each card's reason
+line lists the signals behind its position.
+
+Claude writes the summary, area tag, and domain fit of a PR once, from its
+title, description, and changed directories, and caches them in
+`data/pr_annotations.json` with the profile they were judged against; editing
+`profile.md` summarizes every PR again. A cache entry unused for 30 days is
+dropped. If `claude -p` fails, the page shows the error, the cards show the
+first paragraph of the description without domain fit, and the next refresh
+retries those PRs.
+
+The summaries run on `claude-sonnet-5-5`; set `PR_TRIAGE_MODEL` before
 starting the server to pick another model.
 
 ## Files
 
 - `settings.py`: the per-user paths from `config.local.json`.
-- `triage.py`: fetch, signals, ranking; also runs from the command line.
+- `triage.py`: fetch, signals, ranking, summaries; also runs from the command line.
 - `server.py`: localhost-only server for the page.
 - `index.html`: the page.
 - `auto_merge.py`: the auto-merge watcher; also runs from the command line.

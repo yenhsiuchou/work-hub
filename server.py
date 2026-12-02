@@ -57,14 +57,14 @@ class RefreshJob:
         with self.lock:
             return {"running": self.running, "log": self.log[-20:], "error": self.error}
 
-    def start(self, sources: list[str], force_rerank: bool) -> bool:
+    def start(self, sources: list[str], force_annotate: bool) -> bool:
         with self.lock:
             if self.running:
                 return False
             self.running = True
             self.log = []
             self.error = None
-        threading.Thread(target=self._run, args=(sources, force_rerank), daemon=True).start()
+        threading.Thread(target=self._run, args=(sources, force_annotate), daemon=True).start()
         return True
 
     def _append(self, line: str) -> None:
@@ -72,9 +72,9 @@ class RefreshJob:
             self.log.append(line)
         print(line, file=sys.stderr)
 
-    def _run(self, sources: list[str], force_rerank: bool) -> None:
+    def _run(self, sources: list[str], force_annotate: bool) -> None:
         try:
-            triage.refresh(sources, force_rerank=force_rerank, log=self._append)
+            triage.refresh(sources, force_annotate=force_annotate, log=self._append)
         except Exception as exc:  # report any failure to the page
             with self.lock:
                 self.error = str(exc)
@@ -399,7 +399,7 @@ PR_POLLER = PrStatePoller()
 
 def busy_cli_jobs() -> list[str]:
     """Work Hub jobs that run the `claude` CLI right now."""
-    busy = ["PR ranking"] if JOB.snapshot()["running"] else []
+    busy = ["PR summaries"] if JOB.snapshot()["running"] else []
     busy += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
     busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
     busy += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
@@ -629,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/api/refresh":
             sources = ["assigned"] + (["reviewed"] if body.get("includeReviewed") else [])
-            started = JOB.start(sources, bool(body.get("forceRerank")))
+            started = JOB.start(sources, bool(body.get("forceAnnotate")))
             # Recheck auto-merge now, e.g. after the laptop slept and main moved on.
             WATCHER.wake()
             return self._json(HTTPStatus.ACCEPTED if started else HTTPStatus.CONFLICT, JOB.snapshot())

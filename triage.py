@@ -3,8 +3,9 @@
 The viewer's own PRs that reviewers assigned back come along unranked, with
 their approval state and unresolved review threads.
 
-The ranking runs `claude -p` over each PR's description and signals. When
-Claude is unavailable, a fixed signal formula ranks the PRs instead.
+A signal formula ranks the PRs. `claude -p` writes each PR's summary, area,
+and domain fit from its description, once per description: the results are
+cached, so only new or changed PRs reach Claude.
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ import state_files
 TOOL_DIR = Path(__file__).resolve().parent
 DATA_DIR = TOOL_DIR / "data"
 RESULT_PATH = DATA_DIR / "latest.json"
+# Claude's summary, area, and domain fit per PR, keyed by what the annotation read.
+ANNOTATIONS_PATH = DATA_DIR / "pr_annotations.json"
+ANNOTATION_KEEP_DAYS = 30
 PROFILE_PATH = TOOL_DIR / "profile.md"
 # Used when profile.md is missing; profile.example.md shows the expected form.
 NO_PROFILE = "No reviewer profile is set. Rate domain fit medium for every PR."
@@ -108,10 +112,10 @@ REPLY_SEARCHES = (
 )
 REPLY_SNIPPET_LIMIT = 300
 
-RANKING_SCHEMA = {
+ANNOTATION_SCHEMA = {
     "type": "object",
     "properties": {
-        "ranking": {
+        "annotations": {
             "type": "array",
             "items": {
                 "type": "object",
@@ -120,13 +124,12 @@ RANKING_SCHEMA = {
                     "summary": {"type": "string"},
                     "area": {"type": "string"},
                     "domain_fit": {"type": "string", "enum": ["high", "medium", "low"]},
-                    "reason": {"type": "string"},
                 },
-                "required": ["number", "summary", "area", "domain_fit", "reason"],
+                "required": ["number", "summary", "area", "domain_fit"],
             },
         }
     },
-    "required": ["ranking"],
+    "required": ["annotations"],
 }
 
 
@@ -136,7 +139,7 @@ class TriageError(RuntimeError):
 
 def _run(cmd: list[str], *, stdin: str | None = None, timeout: int = 120) -> str:
     # `claude -p` refuses to start when it inherits CLAUDECODE from an enclosing
-    # Claude Code session; the ranking call is a separate tool-less session.
+    # Claude Code session; the annotation call is a separate tool-less session.
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     proc = subprocess.run(
         cmd, input=stdin, capture_output=True, text=True, timeout=timeout, cwd=TOOL_DIR, env=env
@@ -461,10 +464,13 @@ def summarize_my_pr(pr: dict, viewer: str, open_prs: list[dict]) -> dict:
     }
 
 
-def fallback_score(pr: dict) -> float:
-    """Score from signals alone; used when Claude does not rank."""
-    turn_weight = {"not_reviewed": 20, "updated_since_review": 25, "waiting_on_author": -40}
-    score = turn_weight[pr["turn"]]
+TURN_WEIGHT = {"not_reviewed": 20, "updated_since_review": 25, "waiting_on_author": 0}
+FIT_WEIGHT = {"high": 20, "medium": 5, "low": -10}
+
+
+def priority_score(pr: dict) -> float:
+    """Score one PR from its signals and its domain fit; higher is reviewed earlier."""
+    score = TURN_WEIGHT[pr["turn"]] + FIT_WEIGHT.get(pr.get("domain_fit"), 0)
     if pr["blocks"]:
         score += 15 + 3 * min(len(pr["blocks"]) - 1, 5)
     score += 3 * min(pr["waiting_days"], 14)
@@ -477,6 +483,69 @@ def fallback_score(pr: dict) -> float:
     return score
 
 
+def order_prs(prs: list[dict]) -> list[dict]:
+    """Order PRs for review: waiting-on-author PRs last, the rest by score.
+
+    A PR takes the best score among itself and the listed PRs stacked above it,
+    and among equal scores the lower PR of a stack goes first, so the bottom of
+    a stack never comes after a PR that depends on it.
+    """
+    # `blocks` and `stacked_on` hold numbers within the PR's own repo.
+    listed = {(pr["repo"], pr["number"]): pr for pr in prs}
+    own = {key: priority_score(pr) for key, pr in listed.items()}
+
+    def effective(pr: dict) -> float:
+        above = [
+            (pr["repo"], n)
+            for n in pr["blocks"]
+            if (pr["repo"], n) in listed and listed[(pr["repo"], n)]["turn"] != "waiting_on_author"
+        ]
+        return max([own[(pr["repo"], pr["number"])]] + [own[key] for key in above])
+
+    def depth(pr: dict) -> int:
+        count, parent, seen = 0, (pr["repo"], pr["stacked_on"]), {(pr["repo"], pr["number"])}
+        while parent in listed and parent not in seen:
+            seen.add(parent)
+            count += 1
+            parent = (pr["repo"], listed[parent]["stacked_on"])
+        return count
+
+    return sorted(
+        prs,
+        key=lambda pr: (
+            pr["turn"] == "waiting_on_author",
+            -effective(pr),
+            depth(pr),
+            -own[(pr["repo"], pr["number"])],
+            pr["repo"],
+            pr["number"],
+        ),
+    )
+
+
+TURN_REASON = {"not_reviewed": "還沒 review", "updated_since_review": "上次 review 後有更新", "waiting_on_author": "等 author"}
+
+
+def order_reason(pr: dict, listed: set[tuple[str, int]]) -> str:
+    """One line naming the signals that put the PR at its position; `listed` holds (repo, number)."""
+    parts = [TURN_REASON[pr["turn"]]]
+    if (pr["repo"], pr["stacked_on"]) in listed:
+        parts.append(f"疊在 #{pr['stacked_on']} 上")
+    if pr["blocks"]:
+        parts.append(f"擋住 {len(pr['blocks'])} 個 PR")
+    if pr["turn"] != "waiting_on_author" and pr["waiting_days"] >= 1:
+        parts.append(f"等了 {pr['waiting_days']:.0f} 天")
+    if pr["additions"] + pr["deletions"] <= QUICK_WIN_LINES:
+        parts.append("小 diff")
+    if pr["ci"] == "FAILURE":
+        parts.append("CI 失敗")
+    if pr["is_draft"]:
+        parts.append("draft")
+    if pr.get("domain_fit"):
+        parts.append(f"fit {pr['domain_fit']}")
+    return "、".join(parts)
+
+
 def first_paragraph(body: str) -> str:
     for block in re.split(r"\n\s*\n", body):
         text = re.sub(r"^#+\s.*$", "", block, flags=re.M).strip()
@@ -485,62 +554,56 @@ def first_paragraph(body: str) -> str:
     return ""
 
 
-def _ranking_prompt(prs: list[dict]) -> str:
-    profile = PROFILE_PATH.read_text() if PROFILE_PATH.exists() else NO_PROFILE
-    payload = []
-    for pr in prs:
-        entry = {k: pr[k] for k in pr if k not in ("url", "head_oid", "sources", "created_at", "blocks")}
-        entry["blocks_count"] = len(pr["blocks"])
-        entry["blocks_first"] = pr["blocks"][:3]
-        payload.append(entry)
-    return f"""You rank pull requests for one reviewer's daily review queue.
+def _annotation_input(pr: dict) -> dict:
+    """The PR fields the annotation reads; its cache key covers exactly these."""
+    return {k: pr[k] for k in ("repo", "number", "title", "body", "top_dirs")}
+
+
+def _annotation_key(pr: dict, profile: str) -> str:
+    material = json.dumps([_annotation_input(pr), profile], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(material.encode()).hexdigest()
+
+
+def _annotation_prompt(prs: list[dict], profile: str) -> str:
+    payload = [_annotation_input(pr) for pr in prs]
+    return f"""You describe pull requests for one reviewer's review queue.
 
 Reviewer profile:
 {profile}
-
-Order the PRs by how much reviewing each one today helps, using these signals together:
-1. Domain fit: how close the change is to the reviewer's areas in the profile. The reviewer is
-   most useful on high-fit PRs.
-2. Blocking others: a PR with open PRs stacked above it ("blocks_count") unblocks them; the
-   first PR of a long stack matters more than a lone PR, but not in proportion to stack length. Within one stack,
-   put the bottom PR first unless it is already waiting on its author.
-3. Waiting time: "waiting_days" is how long the PR has waited on the reviewer.
-4. Quick wins: small diffs (additions + deletions) with passing CI are cheap to clear.
-"turn" says whose move it is: "waiting_on_author" PRs go last. Drafts and failing CI go lower.
 
 For each PR write:
 - summary: 2-3 short lines in Traditional Chinese, keeping technical terms, pass names and
   identifiers in English. Say which area it changes and in which direction (what it adds,
   removes, or changes). Base it on the description; do not invent details.
 - area: a 1-4 word English area tag, e.g. "Comm library", "NoC lowering", "Alias placement".
-- domain_fit: high, medium, or low against the profile.
-- reason: one short line in Traditional Chinese saying why the PR sits at this position.
+- domain_fit: high, medium, or low: how close the change is to the reviewer's areas in the profile.
 
-Return every PR exactly once, in the review order, as JSON matching the schema.
+Return every PR exactly once, as JSON matching the schema.
 
 PRs:
 {json.dumps(payload, ensure_ascii=False, indent=1)}
 """
 
 
-# Ranking reads short PR summaries, so it runs on a fast model.
-RANKING_MODEL = "claude-sonnet-5-5"
+# Annotation reads short PR descriptions, so it runs on a fast model.
+ANNOTATION_MODEL = "claude-sonnet-5-5"
 
 
-def rank_with_claude(prs: list[dict]) -> list[dict]:
+def annotate_with_claude(prs: list[dict], profile: str) -> dict[int, dict]:
+    """Return {number: {summary, area, domain_fit}} for the given PRs of one repo."""
     cmd = [
         "claude",
         "-p",
         "--output-format",
         "json",
         "--json-schema",
-        json.dumps(RANKING_SCHEMA),
+        json.dumps(ANNOTATION_SCHEMA),
         "--tools",
         "",
         "--no-session-persistence",
     ]
-    cmd += ["--model", os.environ.get("PR_TRIAGE_MODEL", RANKING_MODEL)]
-    raw = json.loads(_run(cmd, stdin=_ranking_prompt(prs), timeout=CLAUDE_TIMEOUT_S))
+    cmd += ["--model", os.environ.get("PR_TRIAGE_MODEL", ANNOTATION_MODEL)]
+    raw = json.loads(_run(cmd, stdin=_annotation_prompt(prs, profile), timeout=CLAUDE_TIMEOUT_S))
     if raw.get("is_error"):
         raise TriageError(f"claude -p returned an error: {str(raw.get('result'))[:300]}")
     result = raw.get("structured_output")
@@ -548,22 +611,59 @@ def rank_with_claude(prs: list[dict]) -> list[dict]:
         text = raw.get("result") or ""
         match = re.search(r"\{.*\}", text, flags=re.S)
         if not match:
-            raise TriageError("claude -p returned no JSON ranking.")
+            raise TriageError("claude -p returned no JSON annotations.")
         result = json.loads(match.group(0))
-    ranking = result["ranking"]
-    known = {pr["number"] for pr in prs}
-    returned = [r["number"] for r in ranking]
-    if sorted(returned) != sorted(known):
-        raise TriageError(f"claude -p ranked {sorted(returned)}, expected {sorted(known)}.")
-    return ranking
+    annotations = result["annotations"]
+    known = sorted(pr["number"] for pr in prs)
+    returned = sorted(a["number"] for a in annotations)
+    if returned != known:
+        raise TriageError(f"claude -p annotated {returned}, expected {known}.")
+    return {a["number"]: {k: a[k] for k in ("summary", "area", "domain_fit")} for a in annotations}
 
 
-def _ranking_key(prs: list[dict]) -> str:
-    material = sorted(
-        (pr["number"], pr["head_oid"], hashlib.sha1(pr["body"].encode()).hexdigest(), pr["turn"])
-        for pr in prs
-    )
-    return hashlib.sha1(json.dumps(material).encode()).hexdigest()
+def annotate(prs: list[dict], *, force: bool, log=print) -> str | None:
+    """Set summary, area, and domain_fit on each PR; return the error if Claude failed.
+
+    Annotations are cached by the PR fields and the profile they read, so only
+    new or changed PRs go to Claude; `force` sends every PR. A PR Claude could
+    not annotate gets its description's first paragraph and no domain fit, and
+    is retried on the next refresh.
+    """
+    profile = PROFILE_PATH.read_text() if PROFILE_PATH.exists() else NO_PROFILE
+    cache = state_files.read_json(ANNOTATIONS_PATH, {})
+    fresh: dict[str, dict] = {}
+    keys = {(pr["repo"], pr["number"]): _annotation_key(pr, profile) for pr in prs}
+    missing = [pr for pr in prs if force or keys[(pr["repo"], pr["number"])] not in cache]
+    error = None
+    if missing:
+        log(f"Summarizing {len(missing)} new or changed PRs with claude -p ...")
+        try:
+            # Numbers are unique only within a repo; one call per repo keeps the reply unambiguous.
+            for repo in sorted({pr["repo"] for pr in missing}):
+                batch = [pr for pr in missing if pr["repo"] == repo]
+                for number, annotation in annotate_with_claude(batch, profile).items():
+                    fresh[keys[(repo, number)]] = annotation
+        except (TriageError, subprocess.TimeoutExpired, json.JSONDecodeError, KeyError) as exc:
+            error = str(exc)
+            log(f"Claude summaries failed; showing description excerpts. {error}")
+    else:
+        log("No new or changed PR descriptions; reusing the summaries.")
+
+    now = _iso(datetime.now(timezone.utc))
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=ANNOTATION_KEEP_DAYS))
+    # The Claude calls run unlocked; a CLI run may have written the file meanwhile.
+    with state_files.file_lock(ANNOTATIONS_PATH):
+        cache = {**state_files.read_json(ANNOTATIONS_PATH, {}), **fresh}
+        for pr in prs:
+            annotation = cache.get(keys[(pr["repo"], pr["number"])])
+            if annotation:
+                annotation["used_at"] = now
+                pr.update({k: annotation[k] for k in ("summary", "area", "domain_fit")})
+            else:
+                pr.update(summary=first_paragraph(pr["body"]), area="", domain_fit=None)
+        cache = {k: v for k, v in cache.items() if (v.get("used_at") or now) >= cutoff}
+        state_files.write_json(ANNOTATIONS_PATH, cache, ensure_ascii=False, indent=1)
+    return error
 
 
 def load_result() -> dict | None:
@@ -572,7 +672,7 @@ def load_result() -> dict | None:
     return None
 
 
-def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dict:
+def refresh(sources: list[str], *, force_annotate: bool = False, log=print) -> dict:
     log(f"Fetching PRs from {', '.join(sources)} ...")
     viewer, raw_prs = fetch_prs(sources)
     log("Fetching my PRs assigned back to me ...")
@@ -589,51 +689,18 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
     # The page orders these; it knows the auto-merge state and the analysis sessions.
     my_items = [summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs]
 
-    key = _ranking_key(prs)
-    previous = load_result()
-    ranking = None
-    ranked_by = "claude"
-    error = None
-    if previous and previous.get("ranking_key") == key and not force_rerank and previous["ranked_by"] == "claude":
-        log("PRs unchanged since the last ranking; reusing it.")
-        ranking = previous["ranking"]
-    elif prs:
-        log(f"Ranking {len(prs)} PRs with claude -p ...")
-        try:
-            ranking = rank_with_claude(prs)
-        except (TriageError, subprocess.TimeoutExpired, json.JSONDecodeError, KeyError) as exc:
-            error = str(exc)
-            log(f"Claude ranking failed; using the signal formula. {error}")
-
-    if ranking is None:
-        ranked_by = "signals"
-        ordered = sorted(prs, key=fallback_score, reverse=True)
-        ranking = [
-            {
-                "number": pr["number"],
-                "summary": first_paragraph(pr["body"]),
-                "area": "",
-                "domain_fit": None,
-                "reason": f"signal score {fallback_score(pr):.0f}",
-            }
-            for pr in ordered
-        ]
-
-    by_number = {pr["number"]: pr for pr in prs}
+    error = annotate(prs, force=force_annotate, log=log)
+    listed = {(pr["repo"], pr["number"]) for pr in prs}
     items = []
-    for position, entry in enumerate(ranking, start=1):
-        pr = dict(by_number[entry["number"]])
-        pr.pop("body")
-        items.append({**pr, **entry, "rank": position})
+    for position, pr in enumerate(order_prs(prs), start=1):
+        item = {k: v for k, v in pr.items() if k != "body"}
+        items.append({**item, "reason": order_reason(pr, listed), "rank": position})
 
     result = {
         "generated_at": _iso(datetime.now(timezone.utc)),
         "viewer": viewer,
         "sources": sources,
-        "ranked_by": ranked_by,
-        "ranking_error": error,
-        "ranking_key": key,
-        "ranking": ranking,
+        "annotation_error": error,
         "items": items,
         "my_items": my_items,
         "my_items_at": my_items_at,
@@ -641,12 +708,12 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
     }
     # A full refresh and the server's My PRs poll both write RESULT_PATH.
     with state_files.file_lock(RESULT_PATH):
-        # Ranking takes minutes; a My PRs poll that wrote during it holds newer my_items.
+        # Summarizing takes minutes; a My PRs poll that wrote during it holds newer my_items.
         current = load_result()
         if current and (current.get("my_items_at") or "") > my_items_at:
             result["my_items"], result["my_items_at"] = current["my_items"], current["my_items_at"]
         state_files.write_json(RESULT_PATH, result, ensure_ascii=False, indent=1)
-    log(f"Done: {len(items)} PRs ranked by {ranked_by}; {len(my_items)} of my PRs; {len(replies)} with author replies.")
+    log(f"Done: {len(items)} PRs ranked; {len(my_items)} of my PRs; {len(replies)} with author replies.")
     return result
 
 
@@ -679,10 +746,10 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-reviewed", action="store_true")
-    parser.add_argument("--force-rerank", action="store_true")
+    parser.add_argument("--force-annotate", action="store_true", help="summarize every PR again")
     args = parser.parse_args()
     chosen = ["assigned"] + (["reviewed"] if args.include_reviewed else [])
-    out = refresh(chosen, force_rerank=args.force_rerank)
+    out = refresh(chosen, force_annotate=args.force_annotate)
     print("My PRs:")
     for item in out["my_items"]:
         approvers = ", ".join(item["approved_by"]) or "-"
