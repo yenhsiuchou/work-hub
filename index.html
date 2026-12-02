@@ -716,19 +716,20 @@ async function markReplyRead(reply) {
 const PR_STATE = { MERGED: ["merged", "high"], CLOSED: ["closed", "warn"], OPEN: ["open", ""] };
 
 function replySummaryPrompt(reply) {
+  const archive = (state.review_archives || {})[reply.url];
   return `PR #${reply.number} (${reply.url}, now ${reply.state.toLowerCase()}): the author ${reply.author} ` +
     `replied after my last review or comment at ${reply.my_last_at}.\n` +
     "Use gh to read the author's PR comments and review-thread replies posted after that time. " +
-    "Match each one to the review comment I made (use this session's review if it has one). " +
+    "Match each one to the review comment I made. " +
+    (archive ? `My last review of this PR is archived in ${archive}; read it to see the findings behind my comments and the ones I did not post. ` : "") +
     "Summarize in a table: my comment, the author's answer, whether the code changed (with the commit), " +
     "and what is left for me to answer or check.";
 }
 
-// Resumes the review session of the PR with the summary prompt filled in, or
-// starts a new session when no review session is known. Claude Code drops the
-// prompt when that session's tab is already open, and an older host extension
-// cannot pass it, so the prompt is also copied. The reply stays unread: the page
-// cannot tell whether the session opened.
+// Opens a new Claude session with the summary prompt filled in. A new session
+// is used rather than the PR's review session because Claude Code drops the
+// prompt when it resumes a session whose tab is already open. The reply stays
+// unread: the page cannot tell whether the session started.
 function replySummaryButton(reply) {
   const prompt = replySummaryPrompt(reply);
   if (!IN_VSCODE) {
@@ -742,24 +743,9 @@ function replySummaryButton(reply) {
       disabled: "", title: "This VS Code tab cannot reach Claude Code yet. Run \"Developer: Reload Window\".",
     }, "Summarize replies: reload window");
   }
-  const session = (sessions["cross-agent-review"] || {})[String(reply.number)];
-  if (!session) {
-    return startButton(prompt, "Summarize replies", {
-      title: "No review session found for this PR; open a new Claude session with the summary prompt filled in",
-    });
-  }
-  return el("button", {
-    class: "primary",
-    title: `Resume your review session ${session.session_id} with a prompt that summarizes the author's replies`,
-    onclick: () => {
-      post("/api/copy", { text: prompt });
-      const fillsPrompt = hostFeatures.includes("openSessionPrompt");
-      sendToVSCode({ type: "openSession", sessionId: session.session_id, ...(fillsPrompt ? { prompt } : {}) });
-      toast(fillsPrompt
-        ? "Opening your review session; the prompt is filled in and copied"
-        : "Opening your review session; paste the copied prompt there");
-    },
-  }, "Summarize in review session");
+  return startButton(prompt, "Summarize replies", {
+    title: "Open a new Claude session with a prompt that summarizes the author's replies against your review; press Enter there to start",
+  });
 }
 
 function replyCard(reply) {

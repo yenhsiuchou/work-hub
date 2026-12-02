@@ -129,10 +129,12 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   the page remembers the collapsed sections.
 - **Author replied** lists the PRs, open or closed in the last 7 days, where
   the author wrote a comment or a review-thread reply after your last review
-  or comment. **Summarize in review session** resumes the `cross-agent-review`
-  session of that PR with a prompt that summarizes the replies against your
-  review comments (a new session when none is found); the prompt is also
-  copied, and the reply stays unread. **Open** opens the PR and marks the
+  or comment. **Summarize replies** opens a new Claude session with a prompt
+  that summarizes the replies against your review comments; when
+  `<notes_root>/reviews/<repo>/pr<n>/` holds an archived review of the PR, the
+  prompt names its newest `final.md`. It does not resume the review session,
+  because Claude Code drops the prompt when that session's tab is already
+  open. The reply stays unread. **Open** opens the PR and marks the
   reply read; **Mark read** only marks it. A newer reply brings the PR back. State:
   `data/replies_read.json`.
 - **Waiting on author** starts collapsed.

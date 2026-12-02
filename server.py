@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import auto_merge
@@ -26,6 +27,7 @@ import projects
 import retro
 import review_sessions
 import rule_review
+import settings
 import state_files
 import toolkit
 import triage
@@ -368,11 +370,30 @@ WATCHER = auto_merge.Watcher(log=lambda line: print(line, file=sys.stderr, flush
 
 
 REPLIES_READ_LOCK = threading.Lock()
+# Where the cross-agent-review skill archives each review run, as
+# <repo>/pr<number>/<UTC yyyymmdd-HHMM>-<head sha>/ with final.md inside.
+REVIEW_ARCHIVE_ROOT = Path(os.environ.get("CROSS_AGENT_REVIEW_ARCHIVE") or settings.NOTES_ROOT / "reviews").expanduser()
 
 
 def load_replies_read() -> dict:
     marks = state_files.read_json(REPLIES_READ_PATH, {})
     return marks if isinstance(marks, dict) else {}
+
+
+def reply_review_archives(result: dict | None) -> dict[str, str]:
+    """Map the PR URL of each author reply to the final.md of the newest archived review of that PR.
+
+    The archive names a repository by its checkout's directory name; this assumes
+    that name equals the GitHub repository name. Run directories start with
+    their UTC time, so the largest name is the newest run.
+    """
+    archives = {}
+    for reply in (result or {}).get("replies") or []:
+        repo = reply["repo"].split("/")[-1]
+        finals = sorted(REVIEW_ARCHIVE_ROOT.glob(f"{repo}/pr{reply['number']}/*/final.md"))
+        if finals:
+            archives[reply["url"]] = str(finals[-1])
+    return archives
 
 
 def mark_reply_read(url: str, reply_at: str) -> dict:
@@ -488,12 +509,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self._send(HTTPStatus.OK, INDEX_PATH.read_bytes(), "text/html; charset=utf-8")
         if path == "/api/state":
+            result = triage.load_result()
             return self._json(
                 HTTPStatus.OK,
                 {
-                    "result": triage.load_result(),
+                    "result": result,
                     "job": JOB.snapshot(),
                     "replies_read": load_replies_read(),
+                    "review_archives": reply_review_archives(result),
                     "hidden": triage.load_hidden(),
                     "auto_merge": auto_merge.load_state(),
                 },
