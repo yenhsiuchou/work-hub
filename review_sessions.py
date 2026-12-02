@@ -180,10 +180,18 @@ def _alive_sessions() -> tuple[set[str], set[str], bool]:
 
 
 def _turn_ended(path: Path) -> bool | None:
-    """Whether the session's last turn ended (answered, or stopped by the user); None when unreadable.
+    """Whether the session's last turn ended (answered, or stopped by the user).
 
     The turn is still open when the last entry is a typed prompt, a tool call,
-    or a tool result: the model owes an answer.
+    or a tool result: the model owes an answer. Entries the CLI writes for a
+    command it runs itself (`/compact` and its summary, `/model`, `!` shell
+    commands) open no turn, so they are skipped. A local command is a
+    `<command-name>` entry followed by its `<local-command-stdout>`; a
+    `<command-name>` entry without that output is a skill command the model
+    answers, so it still opens a turn. A finished manual `/compact` means the
+    turn ended: the CLI runs it only at an idle prompt, and the files it
+    re-attaches can push the entries before it out of the tail read here.
+    None means the file is unreadable or the tail holds no deciding entry.
     """
     try:
         with open(path, "rb") as handle:
@@ -192,12 +200,15 @@ def _turn_ended(path: Path) -> bool | None:
             lines = handle.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return None
+    after_local_output = False
     for line in reversed(lines):
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or entry.get("isMeta"):
+        if entry.get("type") not in ("user", "assistant") or any(
+            entry.get(flag) for flag in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
+        ):
             continue
         message = entry.get("message") or {}
         content = message.get("content")
@@ -205,6 +216,14 @@ def _turn_ended(path: Path) -> bool | None:
             return message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal")
         text = content if isinstance(content, str) else " ".join(
             b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+        if text.startswith(("<local-command-", "<bash-")):
+            after_local_output = text.startswith("<local-command-")
+            continue
+        if after_local_output and text.startswith("<command-name>"):
+            if text.startswith("<command-name>/compact</command-name>"):
+                return True
+            after_local_output = False
+            continue
         return text.startswith("[Request interrupted by user")
     return None
 
