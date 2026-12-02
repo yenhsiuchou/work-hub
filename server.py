@@ -7,6 +7,7 @@ Run `python3 server.py`, then open http://localhost:8765 with the
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import subprocess
@@ -345,6 +346,47 @@ class KeepAwake:
         threading.Thread(target=loop, daemon=True).start()
 
 
+class PrStatePoller:
+    """Refetches PR states from GitHub every few minutes, so neither tab has to.
+
+    Each poll refreshes the project PR states and branch PRs
+    (`projects.refresh_pr_states`) and the My PRs part of the last result
+    (`triage.refresh_my_prs`, no ranking). The page only reads what this
+    writes. A failed part keeps its last data and is reported in `snapshot`.
+    """
+
+    INTERVAL_S = 180
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.checked_at: str | None = None
+        self.errors: dict[str, str] = {}
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"checked_at": self.checked_at, "errors": dict(self.errors)}
+
+    def poll(self) -> None:
+        errors = {}
+        for part, refresh in (("projects", projects.refresh_pr_states), ("my_prs", triage.refresh_my_prs)):
+            try:
+                refresh()
+            except Exception as exc:  # one failing part must not stop the other or the loop
+                errors[part] = str(exc)
+                print(f"pr poll: {part}: {exc}", file=sys.stderr, flush=True)
+        with self.lock:
+            self.checked_at = datetime.now(timezone.utc).isoformat()
+            self.errors = errors
+
+    def start(self) -> None:
+        def loop() -> None:
+            while True:
+                self.poll()
+                time.sleep(self.INTERVAL_S)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+
 JOB = RefreshJob()
 PREPARE = PrepareJobs()
 RETRO = RetroJobs()
@@ -352,6 +394,7 @@ MEMORY_REVIEW = MemoryReviewJobs()
 PROMOTE = PromoteJobs()
 RULE_REVIEW = RuleReviewJobs()
 KEEP_AWAKE = KeepAwake()
+PR_POLLER = PrStatePoller()
 
 
 def busy_cli_jobs() -> list[str]:
@@ -519,6 +562,7 @@ class Handler(BaseHTTPRequestHandler):
                     "review_archives": reply_review_archives(result),
                     "hidden": triage.load_hidden(),
                     "auto_merge": auto_merge.load_state(),
+                    "pr_poll": PR_POLLER.snapshot(),
                 },
             )
         if path == "/api/review-sessions":
@@ -526,10 +570,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/projects":
             refresh = parse_qs(urlsplit(self.path).query).get("refresh") == ["1"]
             try:
-                tree = projects.load_with_status(max_age_s=0 if refresh else projects.PR_CACHE_TTL_S)
+                # PR_POLLER keeps the PR states fresh; a plain load fetches only PRs not cached yet.
+                tree = projects.load_with_status(max_age_s=0 if refresh else math.inf)
                 projects.write_pages(tree)
-            except (projects.ProjectError, triage.TriageError) as exc:
-                return self._json(HTTPStatus.OK, {"error": str(exc)})
+            except projects.ProjectError as exc:
+                return self._json(HTTPStatus.OK, {"error": str(exc), "error_kind": "project"})
+            except triage.TriageError as exc:
+                return self._json(HTTPStatus.OK, {"error": str(exc), "error_kind": "github"})
             return self._json(
                 HTTPStatus.OK,
                 {
@@ -542,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
                     "retro": retro_reminder(),
                     "my_prs": {str(p["number"]): {"unanswered_threads": p.get("unanswered_threads", 0), "url": p["url"], "title": p["title"]}
                                for p in ((triage.load_result() or {}).get("my_items") or [])},
+                    "pr_states_at": projects.pr_states_fetched_at(),
+                    "pr_poll": PR_POLLER.snapshot(),
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                 },
             )
@@ -743,6 +792,7 @@ def main() -> None:
     PID_PATH.write_text(str(os.getpid()))
     WATCHER.start()
     KEEP_AWAKE.start()
+    PR_POLLER.start()
 
     def stop(signum, frame):
         raise KeyboardInterrupt

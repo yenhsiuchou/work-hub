@@ -64,6 +64,14 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   When no PR head, description, or review state changed, it reuses the last
   ranking and finishes in seconds; otherwise ranking takes about 1-2 minutes.
 - **Re-rank** asks Claude to rank again even when nothing changed.
+- While the server runs, a poller refetches PR states from GitHub every 3
+  minutes, without ranking: the My PRs part of `data/latest.json` and the
+  project PR states in `data/project_prs.json`. Both tabs read these files
+  each minute and redraw only when something other than the check time
+  changed. A failed check keeps the last data and says so in that tab's
+  status line. The poller writes My PRs only after the first Refresh, and it
+  only looks up the PR of a branch item; the next page load records that PR
+  in the project file.
 - **Include PRs I reviewed** adds open PRs I reviewed before. The ones with
   new pushes or re-requests since my review rank with the rest; the others go
   under "Waiting on author".
@@ -194,7 +202,9 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
 - Sessions are found by a tag in a typed prompt: `[project:<id> manager]`,
   `[project:<id> design]`, `[project:<id> item:<item-id>]`. The page pre-fills
   it; `review_sessions.find_project_sessions()` finds the newest session per slot.
-- PR status is cached in `data/project_prs.json` for 3 minutes.
+- PR status is cached in `data/project_prs.json`; the server's poller
+  refetches it every 3 minutes, and a page load fetches only PRs not cached
+  yet. The toolbar shows how old the PR states are.
 - The graph is rendered by Graphviz `dot -Tsvg` on the server.
 - Each project has a **Design** view (stage bar Draft → Reviewed → Decided →
   Split → Build, the running or finished design review, and the decision
@@ -247,8 +257,10 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
 - **Needs you** lists, across projects: decisions in `proposed`, finished or
   stalled design reviews, items ready to start, and your PRs with review
   comments to answer.
-- **Reload** refetches every PR state from GitHub (`/api/projects?refresh=1`);
-  coming back to the page after 10 minutes does the same. Background prepare
+- **Reload** refetches every PR state from GitHub now
+  (`/api/projects?refresh=1`). When GitHub cannot be reached, the last board
+  stays and the toolbar says so; an error in a project file replaces the
+  board until the file is fixed. Background prepare
   jobs are kept in `data/prepare_jobs.json`, so a job cut off by sleep or a
   restart shows as interrupted, with Retry.
 - `/?project=<id>&view=design` opens a project in a view.

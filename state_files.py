@@ -9,6 +9,8 @@ plain open() would give it (0666 minus the umask), not mkstemp's 0600.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import tempfile
@@ -46,3 +48,20 @@ def _replace(path: Path, write) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """Hold an exclusive lock on `<path>.lock` for a read-modify-write of `path`.
+
+    `flock` on a separately opened file blocks other threads of this process
+    as well as other processes, such as a CLI run beside the server.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)

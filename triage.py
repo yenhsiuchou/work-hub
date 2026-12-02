@@ -17,6 +17,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import state_files
+
 TOOL_DIR = Path(__file__).resolve().parent
 DATA_DIR = TOOL_DIR / "data"
 RESULT_PATH = DATA_DIR / "latest.json"
@@ -582,6 +584,7 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
     hidden = load_hidden()
     raw_prs = [p for p in raw_prs if p["url"] not in hidden]
     log("Fetching my PRs assigned back to me ...")
+    my_items_at = _iso(datetime.now(timezone.utc))
     raw_my_prs = [p for p in fetch_my_prs() if p["url"] not in hidden]
     open_prs_by_repo = {}
     for repo in sorted({p["repository"]["nameWithOwner"] for p in raw_prs + raw_my_prs}):
@@ -641,12 +644,43 @@ def refresh(sources: list[str], *, force_rerank: bool = False, log=print) -> dic
         "ranking": ranking,
         "items": items,
         "my_items": my_items,
+        "my_items_at": my_items_at,
         "replies": replies,
     }
-    DATA_DIR.mkdir(exist_ok=True)
-    RESULT_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    # A full refresh and the server's My PRs poll both write RESULT_PATH.
+    with state_files.file_lock(RESULT_PATH):
+        # Ranking takes minutes; a My PRs poll that wrote during it holds newer my_items.
+        current = load_result()
+        if current and (current.get("my_items_at") or "") > my_items_at:
+            result["my_items"], result["my_items_at"] = current["my_items"], current["my_items_at"]
+        state_files.write_json(RESULT_PATH, result, ensure_ascii=False, indent=1)
     log(f"Done: {len(items)} PRs ranked by {ranked_by}; {len(my_items)} of my PRs; {len(replies)} with author replies.")
     return result
+
+
+def refresh_my_prs() -> bool:
+    """Refetch only the My PRs part of the last result, without ranking; return whether it was written.
+
+    Nothing is written before the first full refresh, which sets the viewer
+    and the sources the page shows.
+    """
+    if not load_result():
+        return False
+    my_items_at = _iso(datetime.now(timezone.utc))
+    hidden = load_hidden()
+    raw_my_prs = [p for p in fetch_my_prs() if p["url"] not in hidden]
+    open_prs_by_repo = {repo: fetch_open_prs(repo) for repo in sorted({p["repository"]["nameWithOwner"] for p in raw_my_prs})}
+    with state_files.file_lock(RESULT_PATH):
+        result = load_result()
+        if not result or (result.get("my_items_at") or "") > my_items_at:
+            return False
+        viewer = result["viewer"]
+        result["my_items"] = [
+            summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs
+        ]
+        result["my_items_at"] = my_items_at
+        state_files.write_json(RESULT_PATH, result, ensure_ascii=False, indent=1)
+    return True
 
 
 if __name__ == "__main__":

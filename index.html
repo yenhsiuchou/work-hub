@@ -801,11 +801,8 @@ function section(list, key, title, items, renderItem, emptyText, defaultCollapse
   items.forEach((item, i) => list.append(renderItem(item, i)));
 }
 
-function render() {
+function renderStatus() {
   const { result, job } = state;
-  const list = $("list");
-  list.replaceChildren();
-
   $("refresh").disabled = job.running;
   $("rerank").disabled = job.running || !result;
   const parts = [];
@@ -813,8 +810,19 @@ function render() {
   else if (result) {
     parts.push(`Updated ${ago(result.generated_at)}`);
     parts.push(result.ranked_by === "claude" ? "ranked by Claude" : "ranked by signals only");
+    if (result.my_items_at) parts.push(`My PRs checked ${ago(result.my_items_at)}`);
   }
+  const pollError = ((state.pr_poll || {}).errors || {}).my_prs;
+  if (pollError) parts.push("My PRs check failed");
   $("status").textContent = parts.join(" · ");
+  $("status").title = pollError || "";
+}
+
+function render() {
+  const { result, job } = state;
+  const list = $("list");
+  list.replaceChildren();
+  renderStatus();
 
   const logEl = $("log");
   const lines = job.running || job.error ? job.log : (result && result.ranking_error ? ["Claude ranking failed, showing signal order:", result.ranking_error] : []);
@@ -851,6 +859,8 @@ async function loadSessions() {
   } catch (e) { /* keep the last known sessions */ }
 }
 
+let renderedStateKey = "";
+
 async function load() {
   const res = await fetch("/api/state", { cache: "no-store" });
   const wasRunning = state.job.running;
@@ -859,7 +869,12 @@ async function load() {
   if (state.result && !$("include-reviewed")._touched) {
     $("include-reviewed").checked = state.result.sources.includes("reviewed");
   }
-  render();
+  // Rebuilding the list drops hover and text selection, so a state that differs
+  // only in when it was checked updates only the status line.
+  const { pr_poll, ...rest } = state;
+  const key = JSON.stringify(rest, (k, v) => (k === "my_items_at" ? undefined : v));
+  if (state.job.running || key !== renderedStateKey) { renderedStateKey = key; render(); }
+  else renderStatus();
   clearTimeout(pollTimer);
   if (state.job.running) pollTimer = setTimeout(load, 1500);
 }
@@ -947,37 +962,66 @@ function afterPrepare() {
   if (Object.values(jobs).some((j) => j.status === "running")) prepareTimer = setTimeout(loadProjects, 4000);
 }
 
-// A full refresh also refetches every PR state from GitHub; a plain load may
-// reuse PR states up to 3 minutes old. Everything else is read from disk each time.
-const FULL_REFRESH_AFTER_MS = 10 * 60 * 1000;
-let lastFullRefresh = 0;
+// The server's poller refetches PR states from GitHub every 3 minutes, so a
+// plain load reads only what is on disk. Reload makes the server fetch them now.
+const PR_STATES_STALE_AFTER_S = 10 * 60;
 let reloading = false;
+// Loads are numbered by start; a response older than the one shown is dropped.
+let projectLoadsStarted = 0;
+let projectLoadShown = 0;
+// The last loaded response without the fields that change on every poll; a load
+// that matches it changes only the toolbar status.
+let projectDataKey = "";
+// The error of the last load while the board of an earlier load stays shown.
+let projectLoadError = null;
 
-async function loadProjects(full = false) {
-  if (full) { reloading = true; if (projectData) renderProjects(); }
+function projectResponseKey(data) {
+  const { generated_at, pr_poll, pr_states_at, ...rest } = data;
+  return JSON.stringify(rest);
+}
+
+// `force` renders even an unchanged response, so time-based text such as
+// "last active" catches up.
+async function loadProjects(full = false, force = false) {
+  // A plain load during Reload would read the PR states Reload is replacing.
+  if (!full && reloading) return;
+  const seq = ++projectLoadsStarted;
+  if (full) { reloading = true; updateProjectStatus(); }
+  let data;
   try {
     const res = await fetch(`/api/projects${full ? "?refresh=1" : ""}`, { cache: "no-store" });
-    projectData = await res.json();
-    if (full && !projectData.error) lastFullRefresh = Date.now();
+    data = await res.json();
   } catch (e) {
-    projectData = { error: String(e) };
+    data = { error: String(e) };
   }
-  reloading = false;
-  if (!projectData.error) afterPrepare();
+  if (full) reloading = false;
+  if (seq < projectLoadShown) return updateProjectStatus();
+  projectLoadShown = seq;
+  // A project file error persists until the file is fixed, so it replaces the
+  // board; a GitHub or network failure keeps the last board.
+  if (data.error && data.error_kind !== "project" && projectData && !projectData.error) {
+    projectLoadError = data.error;
+    return updateProjectStatus();
+  }
+  projectLoadError = null;
+  const key = data.error ? "" : projectResponseKey(data);
+  const changed = force || !!data.error || key !== projectDataKey;
+  projectData = data;
+  projectDataKey = key;
+  if (!data.error) afterPrepare();
+  // Rendering rebuilds the new-project form and drops what was typed in it;
+  // closing the form renders the newer data.
+  if (!changed || showProjectForm) return updateProjectStatus();
   renderProjects();
 }
 
-// After a sleep or a long time away, coming back triggers a full refresh.
 function refreshOnReturn() {
   if (currentTab !== "projects") return;
-  refreshProjects();
+  loadProjects(false, true);
 }
 
-// Show the page from cached PR states first; when a full refresh is due, run it
-// afterwards so the page never waits on GitHub.
-async function refreshProjects() {
-  await loadProjects(false);
-  if (Date.now() - lastFullRefresh > FULL_REFRESH_AFTER_MS && !reloading) loadProjects(true);
+function refreshProjects() {
+  return loadProjects(false, true);
 }
 
 // A tagged prompt lets review_sessions.py find the session again.
@@ -1029,6 +1073,7 @@ async function adoptSuggestion(s) {
   showProjectForm = false;
   selectProject(res.data.id);
   toast(`Added ${s.title}`);
+  renderProjects();
   loadProjects();
 }
 
@@ -1046,6 +1091,7 @@ function projectForm(tree) {
     showProjectForm = false;
     selectProject(res.data.id);
     toast(`Created ${res.data.id}`);
+    renderProjects();
     loadProjects();
   };
   return el("div", { class: "proj-form" },
@@ -1527,8 +1573,34 @@ function projectDetail(project) {
   ];
 }
 
+function projectStatusParts() {
+  const at = projectData && projectData.pr_states_at;
+  const age = at ? Date.now() / 1000 - at : Infinity;
+  const pollError = (((projectData && projectData.pr_poll) || {}).errors || {}).projects;
+  const problem = projectLoadError ? `Load failed: ${projectLoadError}` : pollError ? `PR check failed: ${pollError}` : "";
+  const stale = age > PR_STATES_STALE_AFTER_S || !!problem;
+  return [
+    el("button", reloading ? { disabled: "" } : { onclick: () => loadProjects(true), title: "Refetch every PR state from GitHub now and rescan sessions and reviews" },
+      reloading ? "Reloading…" : "Reload"),
+    el("span", { class: `updated ${stale ? "stale" : ""}`, title: problem || (stale ? "PR states may be out of date; press Reload" : "PR states are refetched every 3 minutes") },
+      (at ? `PR states from ${ago(new Date(at * 1000).toISOString())}` : "PR states not fetched yet") + (problem ? " · check failed" : "")),
+  ];
+}
+
+function updateProjectStatus() {
+  const status = $("proj-status");
+  if (status) status.replaceChildren(...projectStatusParts());
+}
+
 function renderProjects() {
   const root = $("projects");
+  // Boards scroll sideways; a re-render keeps each one where it was.
+  const scrolls = [...root.querySelectorAll(".board-wrap")].map((w) => w.scrollLeft);
+  renderProjectsContent(root);
+  root.querySelectorAll(".board-wrap").forEach((w, i) => { if (scrolls[i]) w.scrollLeft = scrolls[i]; });
+}
+
+function renderProjectsContent(root) {
   root.replaceChildren();
   if (!projectData) return root.append(el("div", { class: "empty" }, "Loading…"));
   if (projectData.error) {
@@ -1539,14 +1611,10 @@ function renderProjects() {
   // Never chosen: open the first project. "" means the user closed every project.
   if (selectedProject == null) selectedProject = tree.roots[0];
   if (selectedProject && !tree.projects[selectedProject]) selectProject("");
-  const stale = Date.now() - lastFullRefresh > FULL_REFRESH_AFTER_MS;
   root.append(el("div", {},
     el("div", { class: "proj-toolbar" },
       el("button", { onclick: () => { showProjectForm = !showProjectForm; renderProjects(); } }, showProjectForm ? "Close" : "+ New project"),
-      el("button", reloading ? { disabled: "" } : { onclick: () => loadProjects(true), title: "Refetch every PR state from GitHub and rescan sessions and reviews" },
-        reloading ? "Reloading…" : "Reload"),
-      el("span", { class: `updated ${stale ? "stale" : ""}`, title: stale ? "PR states may be out of date; press Reload" : "" },
-        lastFullRefresh ? `Updated ${ago(new Date(lastFullRefresh).toISOString())}` : "Not fully refreshed yet")),
+      el("span", { id: "proj-status", style: "display: contents" }, projectStatusParts())),
     showProjectForm ? projectForm(tree) : null,
     buildSlotsLine(),
     needsYou(),
@@ -2364,6 +2432,8 @@ $("tab-projects").addEventListener("click", () => showTab("projects"));
 })();
 window.addEventListener("focus", refreshOnReturn);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOnReturn(); });
+// Pick up what the server's PR poller wrote while the Projects tab stays open.
+setInterval(() => { if (currentTab === "projects" && !document.hidden && !reloading) loadProjects(); }, 60000);
 showTab(currentTab);
 </script>
 </body>

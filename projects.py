@@ -610,11 +610,17 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         cache = {}
     fresh = time.time() - cache.get("fetched_at", 0) < max_age_s
     states = cache.get("prs", {}) if fresh else {}
+    fetched_at = cache.get("fetched_at", 0) if fresh else time.time()
     # An entry cached before the branch or approval fields were fetched counts as missing.
     states = {k: v for k, v in states.items() if "baseRefName" in v and "approval" in v}
     missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
     if not any(missing.values()):
+        if not wanted and not fresh:
+            # No project names a PR: there is nothing to fetch, and nothing is out of date.
+            state_files.write_json(PR_CACHE_PATH, {"fetched_at": time.time(), "prs": {}})
         return states
+    if not states:
+        fetched_at = time.time()
     if not fresh:
         states = {}
         missing = {repo: sorted(nums) for repo, nums in wanted.items()}
@@ -635,7 +641,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
                     pr["approval"] = triage.approval_state(pr)[0]
                     del pr["reviewDecision"], pr["latestOpinionatedReviews"]
                     states[f"{repo}#{n}"] = pr
-    state_files.write_json(PR_CACHE_PATH, {"fetched_at": time.time(), "prs": states})
+    # Filling in a few missing entries leaves the others as old as before.
+    state_files.write_json(PR_CACHE_PATH, {"fetched_at": fetched_at, "prs": states})
     return states
 
 
@@ -831,6 +838,24 @@ def _find_branch_prs(tree: Tree, max_age_s: float) -> list[tuple[str, str, int]]
                 found.append((project.id, item.id, entry["number"]))
     state_files.write_json(BRANCH_PR_CACHE_PATH, cache)
     return found
+
+
+def pr_states_fetched_at() -> float | None:
+    """When every cached PR state was last fetched from GitHub together, as a Unix time."""
+    cache = state_files.read_json(PR_CACHE_PATH, {})
+    return cache.get("fetched_at") if isinstance(cache, dict) else None
+
+
+def refresh_pr_states() -> None:
+    """Refetch every project PR state, and look up every branch item's PR, from GitHub.
+
+    A PR found for a branch is only cached here; the next `load_with_status`
+    records it in the project file, as it did before this ran in the background.
+    """
+    tree = load_tree()
+    with _BRANCH_PR_CACHE_LOCK:
+        _find_branch_prs(tree, 0)
+    fetch_pr_states(tree, max_age_s=0)
 
 
 def load_with_status(*, max_age_s: float = PR_CACHE_TTL_S) -> Tree:
