@@ -388,12 +388,14 @@ def fetch_my_prs() -> list[dict]:
     ]
 
 
-def my_pr_status(pr: dict, viewer: str) -> dict:
-    """Derive the approval state of the viewer's own PR and what it waits on.
+def approval_state(pr: dict, viewer: str | None = None) -> tuple[str, list[str], list[str]]:
+    """Return (approval, approved_by, changes_requested_by) of a PR.
 
-    `reviewDecision` is set only when the base branch requires reviews, so a PR
-    stacked on another branch gets its approval from each reviewer's latest
-    approving or change-requesting review instead.
+    `pr` needs `reviewDecision` and `latestOpinionatedReviews`. GitHub leaves
+    `reviewDecision` empty when the base branch's rules do not require reviews,
+    so without it each reviewer's latest approving or change-requesting review
+    decides: any change request wins, then any approval. Reviews by `viewer`
+    are ignored.
     """
     opinions = [
         r for r in pr["latestOpinionatedReviews"]["nodes"] if (r.get("author") or {}).get("login") != viewer
@@ -409,6 +411,12 @@ def my_pr_status(pr: dict, viewer: str) -> dict:
         approval = "approved"
     else:
         approval = "no_decision"
+    return approval, approved_by, changes_requested_by
+
+
+def my_pr_status(pr: dict, viewer: str) -> dict:
+    """Derive the approval state of the viewer's own PR and what it waits on."""
+    approval, approved_by, changes_requested_by = approval_state(pr, viewer)
 
     unresolved = [t for t in pr["reviewThreads"]["nodes"] if not t["isResolved"]]
     unanswered = [

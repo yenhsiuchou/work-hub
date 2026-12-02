@@ -592,7 +592,10 @@ def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[st
 
 
 def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
-    """Return {"<repo>#<n>": {state, isDraft, reviewDecision, url, baseRefName, headRefName}} for every PR the projects name."""
+    """Return {"<repo>#<n>": {state, isDraft, approval, url, baseRefName, headRefName}} for every PR the projects name.
+
+    `approval` is `triage.approval_state`'s first value.
+    """
     wanted: dict[str, set[int]] = {}
     for project in tree.projects.values():
         repo = _repo_of(tree, project)
@@ -607,8 +610,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         cache = {}
     fresh = time.time() - cache.get("fetched_at", 0) < max_age_s
     states = cache.get("prs", {}) if fresh else {}
-    # An entry cached before the branch fields were fetched counts as missing.
-    states = {k: v for k, v in states.items() if "baseRefName" in v}
+    # An entry cached before the branch or approval fields were fetched counts as missing.
+    states = {k: v for k, v in states.items() if "baseRefName" in v and "approval" in v}
     missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
     if not any(missing.values()):
         return states
@@ -620,7 +623,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         for start in range(0, len(numbers), 50):
             chunk = numbers[start : start + 50]
             fields = " ".join(
-                f"p{n}: pullRequest(number: {n}) {{ number state isDraft reviewDecision url baseRefName headRefName }}"
+                f"p{n}: pullRequest(number: {n}) {{ number state isDraft reviewDecision url baseRefName headRefName"
+                " latestOpinionatedReviews(first: 20) { nodes { author { login } state } } }"
                 for n in chunk
             )
             query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
@@ -628,6 +632,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
             for n in chunk:
                 pr = data.get(f"p{n}")
                 if pr:
+                    pr["approval"] = triage.approval_state(pr)[0]
+                    del pr["reviewDecision"], pr["latestOpinionatedReviews"]
                     states[f"{repo}#{n}"] = pr
     state_files.write_json(PR_CACHE_PATH, {"fetched_at": time.time(), "prs": states})
     return states
@@ -665,7 +671,7 @@ def derive_status(tree: Tree, pr_states: dict[str, dict]) -> None:
         if open_prs:
             if all(s["isDraft"] for s in open_prs):
                 return "draft"
-            if all(s.get("reviewDecision") == "APPROVED" for s in open_prs if not s["isDraft"]):
+            if all(s["approval"] == "approved" for s in open_prs if not s["isDraft"]):
                 return "approved"
             return "review"
         if any(s["state"] == "CLOSED" for s in known):
