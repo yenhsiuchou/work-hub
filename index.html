@@ -1374,10 +1374,10 @@ function runLine(run) {
 
 function renderDesign(project) {
   const d = project.design;
-  const stages = el("div", { class: "stages" }, d.stages.map((st, i) => [
+  const stages = d.stages.length ? el("div", { class: "stages" }, d.stages.map((st, i) => [
     i ? el("span", { class: "stage-arrow" }, "→") : null,
     el("span", { class: `stage ${st.state}`, title: st.detail }, el("b", {}, st.name), el("span", {}, st.detail)),
-  ]));
+  ])) : null;
   const runs = d.runs.length ? el("div", { class: "runs" }, d.runs.map(runLine)) : null;
   const invariants = d.invariants.length ? el("div", { class: "invariants" }, el("b", {}, "Invariants"),
     d.invariants.map((i) => el("div", {}, el("b", {}, i.id), ` ${i.text}`))) : null;

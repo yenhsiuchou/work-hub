@@ -57,10 +57,11 @@ DECISION_STATES = ("open", "proposed", "reopened", "decided", "superseded")
 # Decision levels from the top of the design down; a decision builds only on its own level or above.
 DECISION_LEVELS = ("ownership", "contract", "mechanism")
 # The steps of a top-down design: the frame (problem and invariants), one step per
-# decision level, then the PR split. `design_frozen` lists the steps already frozen.
-DESIGN_STEPS = ("frame",) + DECISION_LEVELS + ("split",)
+# decision level, the PR split, then the final review of the whole document.
+# `design_frozen` lists the steps already frozen.
+DESIGN_STEPS = ("frame",) + DECISION_LEVELS + ("split", "review")
 DESIGN_STEP_TITLES = {"frame": "L0 Frame", "ownership": "L1 Ownership", "contract": "L2 Contract",
-                      "mechanism": "L3 Mechanism", "split": "L4 PR split"}
+                      "mechanism": "L3 Mechanism", "split": "L4 PR split", "review": "L5 Final review"}
 REVIEWS_ROOT = Path(os.environ.get("REVIEWS_ROOT", settings.NOTES_ROOT / "reviews" / "design-docs")).expanduser()
 # Session scratchpads, where review skills keep the run directories of reviews in progress.
 REVIEW_RUNS_GLOB = os.environ.get("REVIEW_RUNS_GLOB", "/private/tmp/claude-*/*/*/scratchpad")
@@ -1780,6 +1781,10 @@ def decision_warnings(project: Project) -> dict[str, list[str]]:
         add("", "the project has decisions but no invariants")
     if project.design_frozen:
         current = next((step for step in DESIGN_STEPS if step not in project.design_frozen), None)
+        if current:
+            later = [step for step in DESIGN_STEPS[DESIGN_STEPS.index(current) + 1:] if step in project.design_frozen]
+            if later:
+                add("", f"{', '.join(later)} frozen after the unfrozen step {current}; unfreeze every step after a reopened one")
         for d in live:
             if current and d.level and DESIGN_STEPS.index(d.level) > DESIGN_STEPS.index(current):
                 add(d.id, f"at {d.level}, but the current step {current} is not frozen yet; note it as a later question instead")
@@ -1805,7 +1810,20 @@ def decision_warnings(project: Project) -> dict[str, list[str]]:
     return out
 
 
-def design_steps(project: Project) -> list[dict]:
+def is_top_down(project: Project) -> bool:
+    """A project designed with the top-down steps, which it records by freezing them."""
+    return bool(project.design_frozen)
+
+
+def review_detail(archives: list[Path]) -> str:
+    """The archived doc reviews of every level; the archive does not record which one was final."""
+    if not archives:
+        return "No archived review yet"
+    last = archives[-1].name
+    return f"{len(archives)} doc reviews (all levels), last {last[:4]}-{last[4:6]}-{last[6:8]}"
+
+
+def design_steps(project: Project, archives: list[Path]) -> list[dict]:
     """State of each top-down step: done when frozen; the first step not frozen is current."""
     out, current = [], None
     for step in DESIGN_STEPS:
@@ -1819,6 +1837,8 @@ def design_steps(project: Project) -> list[dict]:
             detail = f"{len(project.invariants)} invariants"
         elif step == "split":
             detail = f"{len([it for it in project.items if it.state != 'cancelled'])} PRs"
+        elif step == "review":
+            detail = review_detail(archives)
         else:
             decisions = [d for d in project.decisions if d.level == step and d.status != "superseded"]
             unsettled = sum(d.status != "decided" for d in decisions)
@@ -1846,17 +1866,12 @@ def design_json(tree: Tree, project: Project) -> dict:
     live = [d for d in project.decisions if d.status != "superseded"]
     pending = [d for d in live if d.status in ("open", "proposed", "reopened")]
     warnings = decision_warnings(project)
-    items = [it for it in project.items if it.state != "cancelled"]
-    done = sum(it.status == "done" for it in items)
-    last = archives[-1].name if archives else None
-    stages = [
+    # A top-down project shows its design progress in `steps`, so it has no stages.
+    stages = [] if is_top_down(project) else [
         ("Draft", bool(project.doc), project.doc.name if project.doc else "No design doc linked"),
-        ("Reviewed", bool(archives),
-         f"{len(archives)} review runs, last {last[:4]}-{last[4:6]}-{last[6:8]}" if archives else "No archived review yet"),
+        ("Reviewed", bool(archives), review_detail(archives)),
         ("Decided", bool(live) and not pending,
          f"{len(pending)} open" if pending else (f"{len(live)} decided" if live else "No decisions recorded")),
-        ("Split", bool(items), f"{len(items)} PRs" if items else "No PR items yet"),
-        ("Build", bool(items) and done == len(items), f"{done}/{len(items)} done"),
     ]
     out, current = [], False
     for name, ok, detail in stages:
@@ -1891,7 +1906,7 @@ def design_json(tree: Tree, project: Project) -> dict:
         "proposed": [d.id for d in project.decisions if d.status == "proposed"],
         "invariants": [{"id": i.id, "text": i.text} for i in project.invariants],
         "warnings": warnings.get("", []),
-        "steps": design_steps(project),
+        "steps": design_steps(project, archives),
         "courses": [course_json(c) for c in project.courses],
     }
 

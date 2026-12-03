@@ -230,11 +230,15 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
   refetches it every 3 minutes, and a page load fetches only PRs not cached
   yet. The toolbar shows how old the PR states are.
 - The graph is rendered by Graphviz `dot -Tsvg` on the server.
-- Each project has a **Design** view (stage bar Draft → Reviewed → Decided →
-  Split → Build, the running or finished design review, and the decision
-  graph from `decisions:`) and an **Implementation** view (the PR board).
-- The design view shows the top-down steps (L0 Frame → L4 PR split, from
-  `design_frozen:`), the project's `invariants:`, its direct-instruction
+- Each project has a **Design** view (its progress bar, the running or
+  finished design review, and the decision graph from `decisions:`) and an
+  **Implementation** view (the PR board).
+- A top-down project (one with `design_frozen:` set) shows one bar: L0 Frame →
+  L4 PR split → L5 Final review, each done when its step is in
+  `design_frozen:`. Another project shows the stage bar Draft → Reviewed →
+  Decided above the top-down steps. PR progress is shown only on the
+  Implementation view.
+- The design view also shows the project's `invariants:`, its direct-instruction
   `courses:` with a link per chapter, and a decision board with one column
   band per `level`. Each card shows its warnings from `projects.py check` and
   a link to each chapter in its `learn:` list.
