@@ -205,6 +205,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .needs-you.pending h4 { color: var(--need); }
 .needs-you.pending .need { border-top-color: color-mix(in srgb, var(--need) 30%, transparent); }
 .need { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; border-top: 1px solid var(--border); }
+.need-owner { display: inline-block; margin-right: 6px; padding: 0 6px; border: 1px solid var(--need); border-radius: 4px; font-weight: 600; color: var(--need); white-space: nowrap; }
 .need-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .need-actions button { font-size: 12px; padding: 1px 8px; }
 .empty-small { color: var(--muted); font-size: 12px; }
@@ -1451,6 +1452,11 @@ function buildSlotsLine() {
     awake && awake.active ? el("span", { title: awake.reasons.join("\n") }, `${busy ? "· " : ""}☕ Mac kept awake while agents work`) : null);
 }
 
+// One Needs you line: the owner (project, retro, or tool) as a bold tag, then the request.
+function needLine(owner, text) {
+  return el("span", {}, el("span", { class: "need-owner" }, owner), text);
+}
+
 function needsYou() {
   const rows = [];
   const projects = Object.values(projectData.tree.projects);
@@ -1459,35 +1465,35 @@ function needsYou() {
     const slots = (projectData.sessions || {})[p.id] || {};
     for (const id of p.design.proposed) {
       const d = p.design.nodes.find((n) => n.id === id);
-      rows.push([`${p.title} · ${id} needs your decision: ${d.question}`,
+      rows.push([needLine(p.title, `${id} needs your decision: ${d.question}`),
         p.doc ? el("button", { onclick: () => openDoc(p.doc) }, "Design doc") : null,
         designSessionButton(p, slots)]);
     }
     for (const run of p.design.runs) {
-      if (unreadReport(run)) rows.push([`${p.title} · design review finished`, el("button", { onclick: () => openDoc(run.report) }, "Open report"),
+      if (unreadReport(run)) rows.push([needLine(p.title, `design review finished`), el("button", { onclick: () => openDoc(run.report) }, "Open report"),
         el("button", { onclick: () => markRunRead(run, true), title: "Remove this from Needs you" }, "Mark read")]);
-      if (run.state === "stalled") rows.push([`${p.title} · design review stalled at ${run.step} since ${ago(new Date(run.updated * 1000).toISOString())}: ${run.path}`]);
+      if (run.state === "stalled") rows.push([needLine(p.title, `design review stalled at ${run.step} since ${ago(new Date(run.updated * 1000).toISOString())}: ${run.path}`)]);
     }
     for (const role of ["design", "manager"]) {
-      if (slots[role] && slots[role].state === "interrupted") rows.push([`${p.title} · the ${role} session was interrupted — open it and say continue`,
+      if (slots[role] && slots[role].state === "interrupted") rows.push([needLine(p.title, `the ${role} session was interrupted — open it and say continue`),
         projectSessionButton(slots[role], "Open", `Open ${role} session`, "")]);
     }
     for (const n of ownNodes(p)) {
-      if (itemSessionState(n) === "interrupted") rows.push([`${p.title} · ${n.label} session was interrupted — open it and say continue`, itemAction(n)]);
-      if (itemSessionState(n) === "waiting" && !n.work && !n.prs.length) rows.push([`${p.title} · ${n.label} session is waiting for your reply (no status file)`, itemAction(n)]);
-      if (n.ready && !itemStarted(n)) rows.push([`${p.title} · ${n.label} is ready to start: ${n.title.replace(/\n/g, " ")}`, itemAction(n)]);
+      if (itemSessionState(n) === "interrupted") rows.push([needLine(p.title, `${n.label} session was interrupted — open it and say continue`), itemAction(n)]);
+      if (itemSessionState(n) === "waiting" && !n.work && !n.prs.length) rows.push([needLine(p.title, `${n.label} session is waiting for your reply (no status file)`), itemAction(n)]);
+      if (n.ready && !itemStarted(n)) rows.push([needLine(p.title, `${n.label} is ready to start: ${n.title.replace(/\n/g, " ")}`), itemAction(n)]);
       const work = n.work;
       if (work && work.state === "needs_you") {
         const questions = work.questions.length ? work.questions : ["(the session did not write the question)"];
-        for (const q of questions) rows.push([`${p.title} · ${n.label} asks: ${q}`, itemAction(n)]);
+        for (const q of questions) rows.push([needLine(p.title, `${n.label} asks: ${q}`), itemAction(n)]);
       }
-      if (unblocked(n)) rows.push([`${p.title} · ${n.label} was paused for its blockers; they are all done — open its session and say continue`, itemAction(n)]);
-      if (work && (work.state === "invalid" || work.stale)) rows.push([`${p.title} · ${n.label}: ${workText(work)}`, itemAction(n)]);
+      if (unblocked(n)) rows.push([needLine(p.title, `${n.label} was paused for its blockers; they are all done — open its session and say continue`), itemAction(n)]);
+      if (work && (work.state === "invalid" || work.stale)) rows.push([needLine(p.title, `${n.label}: ${workText(work)}`), itemAction(n)]);
       for (const x of n.prs) {
         const mine = (projectData.my_prs || {})[String(x)];
         if (!mine || !mine.unanswered_threads) continue;
         const session = verify[String(x)];
-        rows.push([`${p.title} · PR #${x} has ${mine.unanswered_threads} review comment(s) to answer`,
+        rows.push([needLine(p.title, `PR #${x} has ${mine.unanswered_threads} review comment(s) to answer`),
           projectSessionButton(session, "Analyze comments", "Open analysis", `${mine.title}- #${x} [pr-review:${x}]\n/verify-reviewer-comments`)]);
       }
     }
@@ -1495,23 +1501,23 @@ function needsYou() {
   const r = projectData.retro;
   if (r && !r.error) {
     const openRetro = el("button", { onclick: () => showTab("retro") }, "Open Retro");
-    if (r.remind) rows.push([`Weekly retro ${r.week} has not started`, openRetro]);
+    if (r.remind) rows.push([needLine(`Retro ${r.week}`, `has not started`), openRetro]);
     if (r.stage === "needs_you") {
       const n = r.pending.previous.length + r.pending.frictions.length + (r.pending.chosen ? 1 : 0);
-      rows.push([`Weekly retro ${r.week} needs ${n} decision(s)`, openRetro]);
+      rows.push([needLine(`Retro ${r.week}`, `needs ${n} decision(s)`), openRetro]);
     }
     if (r.stage === "applying") {
       const msg = { waiting: "the apply session waits for you", interrupted: "the apply session stopped; open it to continue" }[r.apply_state]
         || (r.apply_state ? null : "ready to apply");
-      if (msg) rows.push([`Weekly retro ${r.week}: ${msg}`, openRetro]);
+      if (msg) rows.push([needLine(`Retro ${r.week}`, `${msg}`), openRetro]);
     }
-    if (r.stage === "failed") rows.push([`Weekly retro ${r.week}: the draft failed`, openRetro]);
+    if (r.stage === "failed") rows.push([needLine(`Retro ${r.week}`, `the draft failed`), openRetro]);
     const cli = r.claude_cli;
-    if (cli && cli.outdated) rows.push([`Claude CLI ${cli.installed} is behind ${cli.latest}; Work Hub runs it in the background`, cliUpdateButton(cli, loadProjects)]);
+    if (cli && cli.outdated) rows.push([needLine("Claude CLI", `${cli.installed} is behind ${cli.latest}; Work Hub runs it in the background`), cliUpdateButton(cli, loadProjects)]);
   }
   return el("div", { class: rows.length ? "needs-you pending" : "needs-you" },
     el("h4", {}, rows.length ? `Needs you (${rows.length})` : "Needs you"),
-    rows.length ? rows.map(([text, ...actions]) => el("div", { class: "need" }, el("span", {}, text), el("span", { class: "need-actions" }, actions)))
+    rows.length ? rows.map(([text, ...actions]) => el("div", { class: "need" }, text, el("span", { class: "need-actions" }, actions)))
       : el("div", { class: "empty-small" }, "Nothing needs you right now."));
 }
 
