@@ -265,7 +265,9 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
   items: it adds them to the item's `depends_on` and, when its PR session has
   a status file, sets the file to `blocked` with its questions cleared. A
   design or manager session runs it when a decision makes a started item wait
-  for new work, so the item's open question leaves **Needs you**.
+  for new work, so the item's open question leaves **Needs you**. A PR session
+  runs it on its own item when the user tells it to wait for other items, such
+  as PRs that must merge first.
 - Each project session has a state: running, waiting (its turn ended),
   interrupted (its process is gone mid-turn, or while its status file says
   implementing or reviewing), or closed. The process comes from the
