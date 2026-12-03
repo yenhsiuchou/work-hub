@@ -52,7 +52,15 @@ PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "p
                 "design_frozen", "courses", "decisions", "items"}
 INVARIANT_KEYS = {"id", "text"}
 COURSE_KEYS = {"slug", "dir"}
-DECISION_KEYS = {"id", "question", "status", "choice", "date", "depends_on", "note", "level", "serves", "learn"}
+DECISION_KEYS = {"id", "question", "short_question", "status", "choice", "short_choice", "date", "depends_on", "note",
+                 "level", "serves", "learn"}
+# The decision board shows `short_question` or `short_choice` on a card; the full text is on hover.
+SHORT_TEXT_MAX = 60
+# A card shows its short text alone, so the text names its subject: it does not open with
+# Yes or No and uses no pronoun that would point at the hidden question.
+SHORT_TEXT_VAGUE = re.compile(r"^(yes|no)\b|\b(it|its|they|them|their|this|these|those)\b", re.IGNORECASE)
+# Nor does it use a label that only the design doc defines, such as P10, C5, G3b, 8d, or T_pkt.
+SHORT_TEXT_DOC_LABEL = re.compile(r"\b([A-Z]{1,2}\d+[a-z]?|\d+[a-z]|T_[a-z]+)\b")
 DECISION_STATES = ("open", "proposed", "reopened", "decided", "superseded")
 # Decision levels from the top of the design down; a decision builds only on its own level or above.
 DECISION_LEVELS = ("ownership", "contract", "mechanism")
@@ -265,6 +273,8 @@ class Decision:
     level: str | None = None
     serves: list[str] = field(default_factory=list)
     learn: list[Path] = field(default_factory=list)
+    short_question: str = ""
+    short_choice: str = ""
 
 
 @dataclass
@@ -408,8 +418,10 @@ def _load_project(path: Path) -> Project:
         project.decisions.append(Decision(
             id=str(raw["id"]),
             question=str(raw.get("question") or ""),
+            short_question=str(raw.get("short_question") or ""),
             status=status,
             choice=str(raw.get("choice") or ""),
+            short_choice=str(raw.get("short_choice") or ""),
             date=str(raw["date"]) if raw.get("date") else None,
             depends_on=_str_list(raw.get("depends_on"), where),
             note=raw.get("note"),
@@ -1792,6 +1804,19 @@ def decision_warnings(project: Project) -> dict[str, list[str]]:
         if d.level in project.design_frozen and d.status in ("open", "proposed", "reopened"):
             add(d.id, f"{d.status} in the frozen step {d.level}; remove {d.level} from design_frozen to rework it")
     for d in live:
+        if not d.short_question:
+            add(d.id, "no short_question")
+        if d.status == "decided" and d.choice and not d.short_choice:
+            add(d.id, "no short_choice")
+        for key in ("short_question", "short_choice"):
+            if len(getattr(d, key)) > SHORT_TEXT_MAX:
+                add(d.id, f"{key} has {len(getattr(d, key))} characters; keep it within {SHORT_TEXT_MAX}")
+            vague = SHORT_TEXT_VAGUE.search(getattr(d, key))
+            if vague:
+                add(d.id, f"{key} uses '{vague.group(0)}'; name the subject instead of Yes, No, or a pronoun")
+            doc_label = SHORT_TEXT_DOC_LABEL.search(getattr(d, key))
+            if doc_label:
+                add(d.id, f"{key} uses the design-doc label '{doc_label.group(0)}'; write what it stands for")
         if d.status == "decided" and not d.date:
             add(d.id, "decided without a date")
         if d.level is None:
@@ -1883,9 +1908,11 @@ def design_json(tree: Tree, project: Project) -> dict:
         "id": d.id,
         "label": d.id,
         "question": d.question,
+        "short_question": d.short_question,
         "status": d.status,
         "ready": decision_ready(project, d),
         "choice": d.choice,
+        "short_choice": d.short_choice,
         "date": d.date,
         "note": d.note,
         "level": d.level,

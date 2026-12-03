@@ -240,8 +240,10 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
   Implementation view.
 - The design view also shows the project's `invariants:`, its direct-instruction
   `courses:` with a link per chapter, and a decision board with one column
-  band per `level`. Each card shows its warnings from `projects.py check` and
-  a link to each chapter in its `learn:` list.
+  band per `level`. A decided or superseded card shows its `short_choice`,
+  another card its `short_question` (each at most 60 characters; the full text, clipped, when
+  missing) and a 📖 link to each chapter in its `learn:` list. Hovering a card shows the full
+  question, choice, serves, note, and warnings.
 - A PR session keeps `briefs/<project>/<item>.status.json` (the brief's
   Finish section): `implementing`, `reviewing` (an automatic
   cross-agent-review once the tests pass), `needs_you` with its questions,

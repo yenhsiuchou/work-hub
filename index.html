@@ -192,6 +192,9 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .card a.learn { font-size: 10.5px; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .band-label { position: absolute; top: 0; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); text-align: center; text-transform: capitalize; }
 .dwarn { font-size: 11px; color: var(--med); margin-top: 3px; }
+.card.decision .head .pill { flex-shrink: 0; }
+.card.decision .head .learn { margin: 0 6px 0 0; }
+.card.decision .ctitle { -webkit-line-clamp: 3; }
 .run.running { color: var(--accent); }
 .run.stalled { color: var(--warn); }
 .run.finished { color: var(--high); }
@@ -1129,7 +1132,7 @@ function cardClass(n) {
 // Layered layout: a node's column is its longest dependency chain; the order
 // inside a column follows the average row of its neighbors. Nodes with a
 // `band` (decision levels) take the columns to the right of every lower band.
-function layoutBoard(nodes, edges) {
+function layoutBoard(nodes, edges, size) {
   const preds = new Map(nodes.map((n) => [n.qid, []]));
   const succs = new Map(nodes.map((n) => [n.qid, []]));
   for (const e of edges) { preds.get(e.to).push(e.from); succs.get(e.from).push(e.to); }
@@ -1155,7 +1158,7 @@ function layoutBoard(nodes, edges) {
   const bands = bandIds.map((b) => {
     const ranks = nodes.filter((n) => n.band === b).map((n) => rank.get(n.qid));
     const label = nodes.find((n) => n.band === b).bandLabel || "";
-    return { label, x: Math.min(...ranks) * (CARD_W + COL_GAP), width: (Math.max(...ranks) - Math.min(...ranks) + 1) * (CARD_W + COL_GAP) - COL_GAP };
+    return { label, x: Math.min(...ranks) * (size.w + COL_GAP), width: (Math.max(...ranks) - Math.min(...ranks) + 1) * (size.w + COL_GAP) - COL_GAP };
   });
   const cols = [];
   for (const n of nodes) (cols[rank.get(n.qid)] ||= []).push(n);
@@ -1173,13 +1176,13 @@ function layoutBoard(nodes, edges) {
       c.forEach((n, i) => row.set(n.qid, i));
     }
   }
-  const height = Math.max(...cols.map((c) => c.length)) * (CARD_H + ROW_GAP) - ROW_GAP;
+  const height = Math.max(...cols.map((c) => c.length)) * (size.h + ROW_GAP) - ROW_GAP;
   const pos = new Map();
   cols.forEach((c, ci) => {
-    const top = (height - (c.length * (CARD_H + ROW_GAP) - ROW_GAP)) / 2;
-    c.forEach((n, i) => pos.set(n.qid, { x: ci * (CARD_W + COL_GAP), y: top + i * (CARD_H + ROW_GAP) }));
+    const top = (height - (c.length * (size.h + ROW_GAP) - ROW_GAP)) / 2;
+    c.forEach((n, i) => pos.set(n.qid, { x: ci * (size.w + COL_GAP), y: top + i * (size.h + ROW_GAP) }));
   });
-  return { pos, width: cols.length * (CARD_W + COL_GAP) - COL_GAP, height, bands };
+  return { pos, width: cols.length * (size.w + COL_GAP) - COL_GAP, height, bands };
 }
 
 // The button of an item: open its session, start it (preparing the brief
@@ -1272,8 +1275,9 @@ function renderBoard(project) {
 
 // Lays out cards in columns, draws the dependency curves behind them, and
 // highlights a card's links on hover.
-function drawBoard(nodes, edges, makeCard) {
-  const layout = layoutBoard(nodes, edges);
+// `size` is the card size in pixels; the PR board uses the default.
+function drawBoard(nodes, edges, makeCard, size = { w: CARD_W, h: CARD_H }) {
+  const layout = layoutBoard(nodes, edges, size);
   const { width, bands } = layout;
   const top = bands.length ? BAND_H : 0;
   const height = layout.height + top;
@@ -1293,7 +1297,7 @@ function drawBoard(nodes, edges, makeCard) {
   const edgeEls = [];
   for (const e of edges) {
     const a = pos.get(e.from), b = pos.get(e.to);
-    const x1 = a.x + CARD_W, y1 = a.y + CARD_H / 2, x2 = b.x - 2, y2 = b.y + CARD_H / 2;
+    const x1 = a.x + size.w, y1 = a.y + size.h / 2, x2 = b.x - 2, y2 = b.y + size.h / 2;
     const c = Math.max(28, (x2 - x1) / 2);
     const path = document.createElementNS(NS, "path");
     path.setAttribute("d", `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`);
@@ -1308,7 +1312,7 @@ function drawBoard(nodes, edges, makeCard) {
   for (const n of nodes) {
     const p = pos.get(n.qid);
     const card = makeCard(n);
-    card.setAttribute("style", `left: ${p.x}px; top: ${p.y}px; width: ${CARD_W}px; height: ${CARD_H}px`);
+    card.setAttribute("style", `left: ${p.x}px; top: ${p.y}px; width: ${size.w}px; height: ${size.h}px`);
     card.addEventListener("mouseenter", () => {
       board.classList.add("focus");
       card.classList.add("hl");
@@ -1330,23 +1334,36 @@ function drawBoard(nodes, edges, makeCard) {
 
 // ---------------------------------------------------------------- design view
 
+// A decision card is shorter than a PR card: it holds one line of status and three of text.
+const DECISION_CARD = { w: CARD_W, h: 84 };
+
+function decisionPill(d) {
+  return d.status === "decided" ? "Decided" : d.status === "proposed" ? "Needs your decision"
+    : d.status === "reopened" ? "Reopened" : d.status === "superseded" ? "Superseded" : d.ready ? "Ready to decide" : "Open";
+}
+
+// A card shows the short choice once the decision has one, otherwise the short question;
+// each falls back to the full text, clipped. The hover tip (its title) holds the full decision.
 function decisionCard(d) {
   const cls = d.status === "decided" ? "done" : d.status === "proposed" || d.status === "reopened" ? "progress"
     : d.status === "superseded" ? "todo superseded" : d.ready ? "ready" : "todo";
-  const pill = d.status === "decided" ? "Decided" : d.status === "proposed" ? "Needs your decision"
-    : d.status === "reopened" ? "Reopened" : d.status === "superseded" ? "Superseded" : d.ready ? "Ready to decide" : "Open";
-  const tip = [`${d.id}: ${d.question}`, d.choice ? `Choice: ${d.choice}` : "",
-    d.serves.length ? `Serves: ${d.serves.join(", ")}` : "", d.note || "",
-    ...d.warnings.map((w) => `⚠ ${w}`)].filter(Boolean).join("\n");
+  const showChoice = (d.status === "decided" || d.status === "superseded") && d.choice;
+  const text = showChoice ? d.short_choice || d.choice : d.short_question || d.question;
+  const chapter = (path) => path.split("/").pop().replace(/\.md$/, "");
+  const part = (label, value) => value ? `${label}\n${value}` : "";
+  const tip = [
+    [d.id, decisionPill(d), d.level, d.date].filter(Boolean).join(" · "),
+    part("Question", d.question),
+    part("Choice", d.choice),
+    part("Serves", d.serves.join(", ")),
+    part("Note", d.note),
+    part("Warnings", d.warnings.map((w) => `⚠ ${w}`).join("\n")),
+    part("Learn", d.learn.map((path) => `📖 ${chapter(path)}`).join("\n")),
+  ].filter(Boolean).join("\n\n");
+  const learn = d.learn.map((path) => el("a", { class: "learn", title: chapter(path), onclick: (e) => { e.stopPropagation(); openDoc(path); } }, "📖"));
   return el("div", { class: `card decision ${cls} ${d.group ? "grouped" : ""}`, title: tip, "data-qid": d.qid },
-    d.level ? el("div", { class: "group" }, d.level + (d.serves.length ? ` · ${d.serves.join(", ")}` : "")) : null,
-    el("div", { class: "head" }, el("b", {}, d.label), el("span", { class: "prs" }, d.date || "")),
-    el("div", { class: "ctitle" }, d.question),
-    d.choice ? el("div", { class: "choice" }, `→ ${d.choice}`) : null,
-    d.warnings.length ? el("div", { class: "dwarn" }, d.warnings.map((w) => el("div", {}, `⚠ ${w}`))) : null,
-    el("div", { class: "foot" }, el("span", { class: "pill" }, pill),
-      d.learn.map((path) => el("a", { class: "learn", title: path, onclick: (e) => { e.stopPropagation(); openDoc(path); } },
-        `📖 ${path.split("/").pop().replace(/\.md$/, "")}`))));
+    el("div", { class: "head" }, el("b", {}, d.label), el("span", {}, learn, el("span", { class: "pill" }, decisionPill(d)))),
+    el("div", { class: "ctitle" }, text));
 }
 
 // A finished design review asks the user to read its report until they mark it read.
@@ -1392,7 +1409,7 @@ function renderDesign(project) {
       c.chapters.map((ch) => el("a", { class: "chapter", title: ch.path, onclick: () => openDoc(ch.path) }, ch.name))))) : null;
   const nodes = d.nodes.map((n) => ({ ...n, bandLabel: n.level ? n.group : "" }));
   const board = d.nodes.length
-    ? drawBoard(nodes, d.edges, decisionCard)
+    ? drawBoard(nodes, d.edges, decisionCard, DECISION_CARD)
     : el("div", { class: "empty" }, "No decisions recorded yet. The design session records them in the project YAML.");
   const legend = d.nodes.length ? el("div", { class: "board-legend" },
     el("span", { class: "l-progress" }, "Needs your decision"), el("span", { class: "l-ready" }, "Ready to decide"),
