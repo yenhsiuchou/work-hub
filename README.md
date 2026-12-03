@@ -179,8 +179,9 @@ line lists the signals behind its position.
 
 Claude writes the summary, area tag, and domain fit of a PR once, from its
 title, description, and changed directories, and caches them in
-`data/pr_annotations.json` with the profile they were judged against; editing
-`profile.md` summarizes every PR again. A cache entry unused for 30 days is
+`data/pr_annotations.json` with the profile and prompt instructions they were
+judged against; editing `profile.md` or the instructions summarizes every PR
+again. The summary is 2-3 English bullet lines. A cache entry unused for 30 days is
 dropped. If `claude -p` fails, the page shows the error, the cards show the
 first paragraph of the description without domain fit, and the next refresh
 retries those PRs.

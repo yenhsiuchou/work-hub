@@ -559,8 +559,20 @@ def _annotation_input(pr: dict) -> dict:
     return {k: pr[k] for k in ("repo", "number", "title", "body", "top_dirs")}
 
 
+# Part of the cache key, so editing these instructions summarizes every PR again.
+ANNOTATION_INSTRUCTIONS = """For each PR write:
+- summary: 2-3 bullet lines in plain English, one per line, each starting with "- ".
+  Say which area it changes and in which direction (what it adds, removes, or changes).
+  Keep technical terms, pass names and identifiers as written. Base it on the
+  description; do not invent details.
+- area: a 1-4 word English area tag, e.g. "Comm library", "NoC lowering", "Alias placement".
+- domain_fit: high, medium, or low: how close the change is to the reviewer's areas in the profile."""
+
+
 def _annotation_key(pr: dict, profile: str) -> str:
-    material = json.dumps([_annotation_input(pr), profile], ensure_ascii=False, sort_keys=True)
+    material = json.dumps(
+        [_annotation_input(pr), profile, ANNOTATION_INSTRUCTIONS], ensure_ascii=False, sort_keys=True
+    )
     return hashlib.sha1(material.encode()).hexdigest()
 
 
@@ -571,12 +583,7 @@ def _annotation_prompt(prs: list[dict], profile: str) -> str:
 Reviewer profile:
 {profile}
 
-For each PR write:
-- summary: 2-3 short lines in Traditional Chinese, keeping technical terms, pass names and
-  identifiers in English. Say which area it changes and in which direction (what it adds,
-  removes, or changes). Base it on the description; do not invent details.
-- area: a 1-4 word English area tag, e.g. "Comm library", "NoC lowering", "Alias placement".
-- domain_fit: high, medium, or low: how close the change is to the reviewer's areas in the profile.
+{ANNOTATION_INSTRUCTIONS}
 
 Return every PR exactly once, as JSON matching the schema.
 
