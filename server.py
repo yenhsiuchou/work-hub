@@ -48,41 +48,77 @@ REQUEST_HEADER = "X-PR-Triage"
 
 
 class RefreshJob:
+    """One `triage.refresh` at a time: fetch, summarize, and rank the PRs.
+
+    The page's Refresh and Re-summarize run it on a thread (`start`); each PR
+    poll runs it in the background in the poll thread (`run_in_background`),
+    without asking Claude again for summaries that failed last time. A button
+    pressed during a background run is queued and runs right after it; a poll
+    that finds a run going is dropped. The page sees only button runs as
+    running, so a background run neither disables the buttons nor changes the log.
+    """
+
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.running = False
+        self.background = False
+        # The queued button run: None, or (sources, force_annotate).
+        self.queued: tuple[list[str], bool] | None = None
         self.log: list[str] = []
         self.error: str | None = None
 
     def snapshot(self) -> dict:
         with self.lock:
-            return {"running": self.running, "log": self.log[-20:], "error": self.error}
+            shown = self.running and (not self.background or self.queued is not None)
+            return {"running": shown, "background": self.running and not shown, "log": self.log[-20:], "error": self.error}
 
     def start(self, sources: list[str], force_annotate: bool) -> bool:
+        """Start a button run, or queue it behind a background run; False when a button run is going."""
         with self.lock:
             if self.running:
-                return False
-            self.running = True
-            self.log = []
-            self.error = None
-        threading.Thread(target=self._run, args=(sources, force_annotate), daemon=True).start()
+                if not self.background or self.queued is not None:
+                    return False
+                self.queued = (sources, force_annotate)
+                return True
+            self.running, self.background, self.log, self.error = True, False, [], None
+        threading.Thread(target=self._run, args=(sources, force_annotate, True), daemon=True).start()
         return True
 
-    def _append(self, line: str) -> None:
+    def run_in_background(self, sources: list[str]) -> str | None:
+        """Run a poll refresh in this thread; return its error. Does nothing while a run is going."""
         with self.lock:
-            self.log.append(line)
+            if self.running:
+                return None
+            self.running, self.background = True, True
+        return self._run(sources, False, False)
+
+    def _append(self, line: str) -> None:
+        # A background run prints only; the page's log and error stay those of the last button run.
+        with self.lock:
+            if not self.background:
+                self.log.append(line)
         print(line, file=sys.stderr)
 
-    def _run(self, sources: list[str], force_annotate: bool) -> None:
+    def _run(self, sources: list[str], force_annotate: bool, retry_failed: bool) -> str | None:
+        error = None
         try:
-            triage.refresh(sources, force_annotate=force_annotate, log=self._append)
+            triage.refresh(sources, force_annotate=force_annotate, retry_failed=retry_failed, log=self._append)
         except Exception as exc:  # report any failure to the page
-            with self.lock:
-                self.error = str(exc)
+            error = str(exc)
             self._append(f"Refresh failed: {exc}")
         finally:
             with self.lock:
-                self.running = False
+                # A background failure goes to the poller's status, not the page's log.
+                if not self.background:
+                    self.error = error
+                queued, self.queued = self.queued, None
+                if queued is None:
+                    self.running = False
+                else:
+                    self.background, self.log, self.error = False, [], None
+            if queued is not None:
+                threading.Thread(target=self._run, args=(*queued, True), daemon=True).start()
+        return error
 
 
 class IssueJob:
@@ -408,12 +444,13 @@ class KeepAwake:
 
 
 class PrStatePoller:
-    """Refetches PR states from GitHub every few minutes, so neither tab has to.
+    """Refetches PRs from GitHub every few minutes, so neither tab has to.
 
     Each poll refreshes the project PR states and branch PRs
-    (`projects.refresh_pr_states`) and the My PRs part of the last result
-    (`triage.refresh_my_prs`, no ranking). The page only reads what this
-    writes. A failed part keeps its last data and is reported in `snapshot`.
+    (`projects.refresh_pr_states`) and runs the PRs tab's refresh in the
+    background with the sources of the last result (none before the first
+    Refresh). The page only reads what this writes. A failed part keeps its
+    last data and is reported in `snapshot`.
     """
 
     INTERVAL_S = 180
@@ -428,21 +465,31 @@ class PrStatePoller:
             return {"checked_at": self.checked_at, "errors": dict(self.errors)}
 
     def poll(self) -> None:
-        errors = {}
-        for part, refresh in (("projects", projects.refresh_pr_states), ("my_prs", triage.refresh_my_prs)):
-            try:
-                refresh()
-            except Exception as exc:  # one failing part must not stop the other or the loop
-                errors[part] = str(exc)
-                print(f"pr poll: {part}: {exc}", file=sys.stderr, flush=True)
+        # The projects part is reported as soon as it ends; the PRs part can take minutes.
+        try:
+            projects.refresh_pr_states()
+            projects_error = None
+        except Exception as exc:  # one failing part must not stop the other or the loop
+            projects_error = str(exc)
+            print(f"pr poll: projects: {exc}", file=sys.stderr, flush=True)
         with self.lock:
             self.checked_at = datetime.now(timezone.utc).isoformat()
-            self.errors = errors
+            self.errors = {k: v for k, v in {**self.errors, "projects": projects_error}.items() if v}
         # A poll does not start `claude -p` while the CLI is being replaced.
         with CLI.lock:
             updating = CLI.running
-        if not updating:
-            ISSUE_JOB.start(reclassify=False, retry_failed=False)
+        if updating:
+            return
+        ISSUE_JOB.start(reclassify=False, retry_failed=False)
+        try:
+            last = triage.load_result()
+            error = JOB.run_in_background(last["sources"]) if last else None
+        except Exception as exc:  # an unreadable result must not stop the loop
+            error = str(exc)
+        if error:
+            print(f"pr poll: prs: {error}", file=sys.stderr, flush=True)
+        with self.lock:
+            self.errors = {k: v for k, v in {**self.errors, "prs": error}.items() if v}
 
     def start(self) -> None:
         def loop() -> None:
@@ -466,7 +513,8 @@ PR_POLLER = PrStatePoller()
 
 def busy_cli_jobs() -> list[str]:
     """Work Hub jobs that run the `claude` CLI right now."""
-    busy = ["PR summaries"] if JOB.snapshot()["running"] else []
+    job = JOB.snapshot()
+    busy = ["PR summaries"] if job["running"] or job["background"] else []  # either may run `claude -p`
     busy += ["issue classification"] if ISSUE_JOB.snapshot()["running"] else []
     busy += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
     busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
@@ -481,6 +529,9 @@ WATCHER = auto_merge.Watcher(log=lambda line: print(line, file=sys.stderr, flush
 
 
 REPLIES_READ_LOCK = threading.Lock()
+# Held while a request adds a project, so two requests cannot both pass the
+# id check and then write the same project and parent item.
+PROJECT_CREATE_LOCK = threading.Lock()
 # Where the cross-agent-review skill archives each review run, as
 # <repo>/pr<number>/<UTC yyyymmdd-HHMM>-<head sha>/ with final.md inside.
 REVIEW_ARCHIVE_ROOT = Path(os.environ.get("CROSS_AGENT_REVIEW_ARCHIVE") or settings.NOTES_ROOT / "reviews").expanduser()
@@ -527,6 +578,20 @@ def load_read_runs() -> dict:
 def save_read_runs(marks: dict) -> None:
     triage.DATA_DIR.mkdir(exist_ok=True)
     READ_RUNS_PATH.write_text(json.dumps(marks, indent=1))
+
+
+def issues_payload() -> dict:
+    """The Issues tab: the last refresh, with mentions read again from the project files, and the projects to pick a parent from."""
+    data = issues.load()
+    try:
+        tree = projects.load_tree()
+        project_list = [{"id": p.id, "title": p.title} for p in tree.projects.values()]
+        project_error = None
+    except projects.ProjectError as exc:
+        project_list, project_error = [], str(exc)
+    if data:
+        data = issues.with_mentions(data)
+    return {"data": data, "job": ISSUE_JOB.snapshot(), "projects": project_list, "projects_error": project_error}
 
 
 def retro_payload(week: str = "") -> dict:
@@ -633,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
         if path == "/api/issues":
-            return self._json(HTTPStatus.OK, {"data": issues.load(), "job": ISSUE_JOB.snapshot()})
+            return self._json(HTTPStatus.OK, issues_payload())
         if path == "/api/review-sessions":
             return self._json(HTTPStatus.OK, {"sessions": review_sessions.find_review_sessions()})
         if path == "/api/projects":
@@ -706,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/api/issues/refresh":
             ISSUE_JOB.start(reclassify=bool(body.get("reclassify")), retry_failed=True)
-            return self._json(HTTPStatus.ACCEPTED, {"data": issues.load(), "job": ISSUE_JOB.snapshot()})
+            return self._json(HTTPStatus.ACCEPTED, issues_payload())
 
         if self.path == "/api/open":
             url = str(body.get("url", ""))
@@ -831,13 +896,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
         if self.path in ("/api/projects/create", "/api/projects/adopt"):
+            PROJECT_CREATE_LOCK.acquire()
             try:
                 if self.path == "/api/projects/create":
+                    numbers = body.get("issues") or []
+                    if not isinstance(numbers, list):
+                        raise projects.ProjectError("'issues' must be a list of issue numbers")
                     path = projects.create_project(
                         str(body.get("id", "")).strip(),
                         str(body.get("title", "")).strip(),
                         str(body.get("doc", "")).strip() or None,
                         str(body.get("parent", "")).strip() or None,
+                        repo=str(body.get("repo", "")).strip() or None,
+                        issues=numbers,
                     )
                 else:
                     path = projects.adopt_suggestion(str(body.get("id", "")))
@@ -845,6 +916,8 @@ class Handler(BaseHTTPRequestHandler):
                 projects.write_pages(projects.load_with_status())
             except (projects.ProjectError, triage.TriageError) as exc:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            finally:
+                PROJECT_CREATE_LOCK.release()
             return self._json(HTTPStatus.OK, {"id": project_id, "path": str(path)})
 
         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})

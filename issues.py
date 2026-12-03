@@ -8,9 +8,12 @@
                its area until the user presses Reclassify all, which sends
                every open issue and replaces all areas. An issue whose title
                changed is classified again.
-    mentions   each `#<number>` in a project file or a project brief, matched
-               to an issue of the project's repository; the item or decision
-               whose entry holds the mention is named
+    mentions   each number in a project's `issues` list, and each `#<number>`
+               in a project file or a project brief, matched to an issue of
+               the project's repository; the item or decision whose entry
+               holds a `#<number>` is named. The server reads the mentions
+               again on each load, so a new project shows on its issues at
+               once.
 
 `refresh` does all three and writes data/issues.json (the issues with their
 area, summary, and mentions) and data/issue_areas.json (the classification
@@ -92,6 +95,7 @@ ENTRY_ID = re.compile(r"^\s*-\s+id:\s*[\"']?([^\"'#]+?)[\"']?\s*(?:#.*)?$")
 TOP_KEY = re.compile(r"^([A-Za-z_]+):")
 REPO_LINE = re.compile(r"^repo:\s*[\"']?([^\"'\s#]+)")
 PARENT_LINE = re.compile(r"^parent:\s*[\"']?([^\"'\s#]+)")
+LINKED = "issues list"
 ENTRY_KINDS = {"items": "item", "decisions": "decision"}
 
 
@@ -151,6 +155,12 @@ def _scan_project_file(path: Path) -> tuple[str | None, str | None, list[tuple[i
                 entry = f"{ENTRY_KINDS[section]} {match.group(1).strip()}"
         for number in MENTION.findall(line):
             found.append((int(number), entry or "project"))
+    # The `issues` list is read by the project loader's own parser, so every form it accepts counts.
+    try:
+        linked = projects.parse_yaml_subset(path.read_text(encoding="utf-8"), path).get("issues")
+        found.extend((n, LINKED) for n in projects._issue_numbers(linked, str(path)))
+    except projects.ProjectError:
+        pass
     return repo, parent, found
 
 
@@ -387,6 +397,13 @@ def refresh(reclassify: bool = False, retry_failed: bool = True, log=print) -> d
 def load() -> dict | None:
     data = state_files.read_json(ISSUES_PATH)
     return data if isinstance(data, dict) else None
+
+
+def with_mentions(data: dict) -> dict:
+    """`data` with each issue's mentions read again from the project files and briefs."""
+    places = mentions()
+    return {**data, "issues": [{**issue, "mentions": places.get((issue.get("repo"), issue.get("number")), [])}
+                               for issue in data.get("issues") or [] if isinstance(issue, dict)]}
 
 
 def main(argv: list[str]) -> int:

@@ -48,8 +48,8 @@ ITEM_KEYS = {"id", "label", "title", "prs", "branch", "depends_on", "after", "op
              "parts"}
 # A group stands for the PRs its parts carry; it names, waits for, and opens nothing itself.
 GROUP_KEYS = {"id", "label", "title", "note", "optional", "parts"}
-PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "parked", "reviews", "invariants",
-                "design_frozen", "courses", "decisions", "items"}
+PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "parked", "reviews", "issues",
+                "invariants", "design_frozen", "courses", "decisions", "items"}
 INVARIANT_KEYS = {"id", "text"}
 COURSE_KEYS = {"slug", "dir"}
 DECISION_KEYS = {"id", "question", "short_question", "status", "choice", "short_choice", "date", "depends_on", "note",
@@ -303,6 +303,8 @@ class Project:
     # Why the project is on hold; a parked project and its sub-projects stay off Needs you.
     parked: str | None = None
     reviews: list[str] = field(default_factory=list)
+    # Numbers of the issues in the project's repository that the project works on.
+    issues: list[int] = field(default_factory=list)
     invariants: list[Invariant] = field(default_factory=list)
     design_frozen: list[str] = field(default_factory=list)
     courses: list[Course] = field(default_factory=list)
@@ -362,6 +364,14 @@ def _str_list(value, where: str) -> list[str]:
     return [str(v) for v in value]
 
 
+def _issue_numbers(value, where: str) -> list[int]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in value) or len(set(value)) != len(value):
+        raise ProjectError(f"{where}: 'issues' must list distinct positive issue numbers")
+    return list(value)
+
+
 def _load_project(path: Path) -> Project:
     data = parse_yaml_subset(path.read_text(), path)
     unknown = set(data) - PROJECT_KEYS
@@ -381,6 +391,7 @@ def _load_project(path: Path) -> Project:
         reason=data.get("reason"),
         parked=str(data["parked"]) if data.get("parked") else None,
         reviews=_str_list(data.get("reviews"), str(path)),
+        issues=_issue_numbers(data.get("issues"), str(path)),
     )
     for raw in data.get("invariants") or []:
         where = f"{path}: invariant {raw.get('id') if isinstance(raw, dict) else raw!r}"
@@ -505,6 +516,8 @@ def check_tree(tree: Tree) -> None:
                 raise ProjectError(f"{parent.path}: no item has 'project: {project.id}', but {project.path} names it as parent")
         if project.doc and not project.doc.exists():
             raise ProjectError(f"{project.path}: doc {project.doc} does not exist")
+        if project.issues and not _repo_of(tree, project):
+            raise ProjectError(f"{project.path}: 'issues' needs a 'repo' here or on a parent")
         _check_decisions(project)
     _check_cycles(tree)
 
@@ -1520,9 +1533,20 @@ def split_item(project_id: str, item_id: str, parts: list[tuple[str, int]], root
     return project.path
 
 
-def create_project(project_id: str, title: str, doc: str | None, parent: str | None, root: Path = PROJECTS_ROOT) -> Path:
+def create_project(project_id: str, title: str, doc: str | None, parent: str | None, root: Path = PROJECTS_ROOT,
+                   *, repo: str | None = None, issues: list[int] | None = None) -> Path:
+    """Write an empty project, and a sub-project item in its parent when it has one.
+
+    `issues` links the project to those issues of `repo`; `repo` is written
+    only when the parent chain does not already give it.
+    """
     if not PROJECT_ID.fullmatch(project_id or ""):
         raise ProjectError("id must be lowercase letters, digits, and '-'")
+    issues = _issue_numbers(issues or None, "issues")
+    if issues and not repo:
+        raise ProjectError("linking issues needs their repository")
+    if repo and not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ProjectError(f"bad repository {repo!r}; expected owner/name")
     path = root / f"{project_id}{PROJECT_SUFFIX}"
     if path.exists():
         raise ProjectError(f"{path} already exists")
@@ -1534,11 +1558,17 @@ def create_project(project_id: str, title: str, doc: str | None, parent: str | N
         if not doc_path.exists():
             raise ProjectError(f"design doc {doc_path} does not exist")
         doc_line = f"doc: {_yaml_str(os.path.relpath(doc_path, root))}"
+    if repo and parent:
+        tree = load_tree(root)
+        if parent in tree.projects and _repo_of(tree, tree.projects[parent]) == repo:
+            repo = None
     body = "\n".join([
         f"id: {project_id}",
         f"title: {_yaml_str(title or project_id)}",
         doc_line,
         f"parent: {parent or 'null'}",
+        *([f"repo: {repo}"] if repo else []),
+        *([f"issues: [{', '.join(map(str, issues))}]"] if issues else []),
         "items: []",
         "",
     ])
@@ -2016,6 +2046,7 @@ def tree_json(tree: Tree) -> dict:
             "page": str(page_path(project)),
             "worktree": project.worktree,
             "repo": _repo_of(tree, project),
+            "issues": project.issues,
             "parked": _parked_reason(tree, project),
             "done": sum(it.status == "done" for it in live),
             "total": len(live),

@@ -65,14 +65,18 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   description, and changed directories did not change keeps its summary, so a
   refresh with no new PR finishes in seconds.
 - **Re-summarize** asks Claude to summarize every PR again.
-- While the server runs, a poller refetches PR states from GitHub every 3
-  minutes, without ranking: the My PRs part of `data/latest.json` and the
-  project PR states in `data/project_prs.json`. Both tabs read these files
-  each minute and redraw only when something other than the check time
-  changed. A failed check keeps the last data and says so in that tab's
-  status line. The poller writes My PRs only after the first Refresh, and it
-  only looks up the PR of a branch item; the next page load records that PR
-  in the project file.
+- While the server runs, a poller refetches PRs from GitHub every 3 minutes:
+  it runs the same refresh as the button in the background, with the sources
+  of the last Refresh, and refetches the project PR states in
+  `data/project_prs.json`. Only new or changed PRs go to Claude, and the
+  poller does not ask Claude again for PRs whose summaries failed last time;
+  **Refresh** does. Both tabs read these files each minute and redraw only
+  when something other than the check time changed. A background run does not
+  disable the buttons; a button pressed during it runs right after it. A
+  failed check keeps the last data and says so in that tab's status line. The
+  poller refreshes the PRs tab only after the first Refresh, and it only looks
+  up the PR of a branch item; the next page load records that PR in the
+  project file.
 - **Include PRs I reviewed** adds open PRs I reviewed before. The ones with
   new pushes or re-requests since my review rank with the rest; the others go
   under "Waiting on author".
@@ -375,9 +379,15 @@ not the feature that exposed the problem.
   issue shows up without a click; Claude runs only when an issue has no
   area. After a failed classification the poller does not ask again for the
   same issues; **Refresh** does.
-- A project chip means a project file or a project brief mentions `#<number>`
-  for that issue; hover for the item, decision, or brief, and click to open
-  the project.
+- A project chip means a project lists the issue in its `issues:`, or a
+  project file or a project brief mentions `#<number>` for that issue; hover
+  for the item, decision, or brief, and click to open the project. The chips
+  are read from the project files on each load, not only on refresh.
+- **Start project** on an issue opens a form for an empty project (ID,
+  title, parent). The project file gets `issues: [<number>]`, and `repo:`
+  when the parent chain does not already give the issue's repository.
+  Nothing is written to GitHub. The design session's prompt then names the
+  issue URL; more issues can be added to the list by hand.
 
 ## Toolkit tab
 

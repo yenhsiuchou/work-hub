@@ -628,21 +628,28 @@ def annotate_with_claude(prs: list[dict], profile: str) -> dict[int, dict]:
     return {a["number"]: {k: a[k] for k in ("summary", "area", "domain_fit")} for a in annotations}
 
 
-def annotate(prs: list[dict], *, force: bool, log=print) -> str | None:
-    """Set summary, area, and domain_fit on each PR; return the error if Claude failed.
+def annotate(prs: list[dict], *, force: bool, failed: dict | None = None, log=print) -> tuple[str | None, dict | None]:
+    """Set summary, area, and domain_fit on each PR; return Claude's error and the failure record.
 
     Annotations are cached by the PR fields and the profile they read, so only
     new or changed PRs go to Claude; `force` sends every PR. A PR Claude could
     not annotate gets its description's first paragraph and no domain fit, and
-    is retried on the next refresh.
+    is retried on the next refresh. When `failed` (the record a failed run
+    returned) names exactly the PRs still missing, Claude is not asked again
+    and its error is returned again.
     """
     profile = PROFILE_PATH.read_text() if PROFILE_PATH.exists() else NO_PROFILE
     cache = state_files.read_json(ANNOTATIONS_PATH, {})
     fresh: dict[str, dict] = {}
     keys = {(pr["repo"], pr["number"]): _annotation_key(pr, profile) for pr in prs}
     missing = [pr for pr in prs if force or keys[(pr["repo"], pr["number"])] not in cache]
+    missing_keys = sorted(keys[(pr["repo"], pr["number"])] for pr in missing)
     error = None
-    if missing:
+    failure = None
+    if missing and not force and failed and failed.get("keys") == missing_keys:
+        error, failure = failed.get("error"), failed
+        log("Not asking Claude again for the PRs whose summaries failed last time; press Refresh to retry.")
+    elif missing:
         log(f"Summarizing {len(missing)} new or changed PRs with claude -p ...")
         try:
             # Numbers are unique only within a repo; one call per repo keeps the reply unambiguous.
@@ -652,6 +659,7 @@ def annotate(prs: list[dict], *, force: bool, log=print) -> str | None:
                     fresh[keys[(repo, number)]] = annotation
         except (TriageError, subprocess.TimeoutExpired, json.JSONDecodeError, KeyError) as exc:
             error = str(exc)
+            failure = {"keys": [k for k in missing_keys if k not in fresh], "error": error}
             log(f"Claude summaries failed; showing description excerpts. {error}")
     else:
         log("No new or changed PR descriptions; reusing the summaries.")
@@ -670,7 +678,7 @@ def annotate(prs: list[dict], *, force: bool, log=print) -> str | None:
                 pr.update(summary=first_paragraph(pr["body"]), area="", domain_fit=None)
         cache = {k: v for k, v in cache.items() if (v.get("used_at") or now) >= cutoff}
         state_files.write_json(ANNOTATIONS_PATH, cache, ensure_ascii=False, indent=1)
-    return error
+    return error, failure
 
 
 def load_result() -> dict | None:
@@ -679,7 +687,14 @@ def load_result() -> dict | None:
     return None
 
 
-def refresh(sources: list[str], *, force_annotate: bool = False, log=print) -> dict:
+def refresh(sources: list[str], *, force_annotate: bool = False, retry_failed: bool = True, log=print) -> dict:
+    """Fetch, summarize, and rank the PRs, and write the result.
+
+    With `retry_failed` false (the server's poller), Claude is not asked again
+    for the same PRs whose summaries failed in the last result.
+    """
+    last = load_result() or {}
+    failed = None if retry_failed else last.get("annotation_failed")
     log(f"Fetching PRs from {', '.join(sources)} ...")
     viewer, raw_prs = fetch_prs(sources)
     log("Fetching my PRs assigned back to me ...")
@@ -696,7 +711,7 @@ def refresh(sources: list[str], *, force_annotate: bool = False, log=print) -> d
     # The page orders these; it knows the auto-merge state and the analysis sessions.
     my_items = [summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs]
 
-    error = annotate(prs, force=force_annotate, log=log)
+    error, failure = annotate(prs, force=force_annotate, failed=failed, log=log)
     listed = {(pr["repo"], pr["number"]) for pr in prs}
     items = []
     for position, pr in enumerate(order_prs(prs), start=1):
@@ -708,44 +723,21 @@ def refresh(sources: list[str], *, force_annotate: bool = False, log=print) -> d
         "viewer": viewer,
         "sources": sources,
         "annotation_error": error,
+        "annotation_failed": failure,
         "items": items,
         "my_items": my_items,
         "my_items_at": my_items_at,
         "replies": replies,
     }
-    # A full refresh and the server's My PRs poll both write RESULT_PATH.
+    # The server and a command-line run can both write RESULT_PATH.
     with state_files.file_lock(RESULT_PATH):
-        # Summarizing takes minutes; a My PRs poll that wrote during it holds newer my_items.
+        # Summarizing takes minutes; a run that wrote during it holds newer my_items.
         current = load_result()
         if current and (current.get("my_items_at") or "") > my_items_at:
             result["my_items"], result["my_items_at"] = current["my_items"], current["my_items_at"]
         state_files.write_json(RESULT_PATH, result, ensure_ascii=False, indent=1)
     log(f"Done: {len(items)} PRs ranked; {len(my_items)} of my PRs; {len(replies)} with author replies.")
     return result
-
-
-def refresh_my_prs() -> bool:
-    """Refetch only the My PRs part of the last result, without ranking; return whether it was written.
-
-    Nothing is written before the first full refresh, which sets the viewer
-    and the sources the page shows.
-    """
-    if not load_result():
-        return False
-    my_items_at = _iso(datetime.now(timezone.utc))
-    raw_my_prs = fetch_my_prs()
-    open_prs_by_repo = {repo: fetch_open_prs(repo) for repo in sorted({p["repository"]["nameWithOwner"] for p in raw_my_prs})}
-    with state_files.file_lock(RESULT_PATH):
-        result = load_result()
-        if not result or (result.get("my_items_at") or "") > my_items_at:
-            return False
-        viewer = result["viewer"]
-        result["my_items"] = [
-            summarize_my_pr(p, viewer, open_prs_by_repo[p["repository"]["nameWithOwner"]]) for p in raw_my_prs
-        ]
-        result["my_items_at"] = my_items_at
-        state_files.write_json(RESULT_PATH, result, ensure_ascii=False, indent=1)
-    return True
 
 
 if __name__ == "__main__":

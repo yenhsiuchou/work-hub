@@ -393,6 +393,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .is-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 8px; padding: 5px 0; border-top: 1px solid var(--border); }
 .is-row:first-of-type { border-top: 0; }
 .is-row .num { color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; }
+.is-start { font-size: 11px; padding: 0 6px; }
 .is-row .num:hover, .is-row .title:hover { color: var(--accent); }
 .is-row .title { cursor: pointer; font-weight: 500; }
 .is-row .summary { color: var(--muted); font-size: 12px; }
@@ -804,12 +805,9 @@ function renderStatus() {
   $("resummarize").disabled = job.running || !result;
   const parts = [];
   if (job.running) parts.push("Refreshing…");
-  else if (result) {
-    parts.push(`Updated ${ago(result.generated_at)}`);
-    if (result.my_items_at) parts.push(`My PRs checked ${ago(result.my_items_at)}`);
-  }
-  const pollError = ((state.pr_poll || {}).errors || {}).my_prs;
-  if (pollError) parts.push("My PRs check failed");
+  else if (result) parts.push(`Updated ${ago(result.generated_at)}`);
+  const pollError = ((state.pr_poll || {}).errors || {}).prs;
+  if (pollError) parts.push("Background check failed");
   $("status").textContent = parts.join(" · ");
   $("status").title = pollError || "";
 }
@@ -864,9 +862,11 @@ async function load() {
     $("include-reviewed").checked = state.result.sources.includes("reviewed");
   }
   // Rebuilding the list drops hover and text selection, so a state that differs
-  // only in when it was checked updates only the status line.
+  // only in when it was checked, or in a background run's log, updates only the status line.
   const { pr_poll, ...rest } = state;
-  const key = JSON.stringify(rest, (k, v) => (k === "my_items_at" ? undefined : v));
+  const { generated_at, my_items_at, ...result } = rest.result || {};
+  const { background, log, ...job } = rest.job;
+  const key = JSON.stringify({ ...rest, result, job });
   if (state.job.running || key !== renderedStateKey) { renderedStateKey = key; render(); }
   else renderStatus();
   clearTimeout(pollTimer);
@@ -1039,10 +1039,12 @@ function projectSessionButton(session, startLabel, openLabel, prompt) {
 
 // The design session runs the top-down-design skill; a project with no
 // invariants or decisions yet has not started it.
+// A project started from issues names them, so the session reads them first.
 function designSessionButton(p, slots) {
   const started = p.design.invariants.length || p.design.nodes.length;
+  const issueUrls = (p.issues || []).map((n) => `https://github.com/${p.repo}/issues/${n}`);
   return projectSessionButton(slots.design, started ? "Design session" : "Start top-down design", "Open design session",
-    `/top-down-design ${p.id} [project:${p.id} design]`);
+    `/top-down-design ${p.id} [project:${p.id} design]` + (issueUrls.length ? ` Issues: ${issueUrls.join(" ")}` : ""));
 }
 
 // The tree lists every project; the selected one opens its progress right
@@ -2418,6 +2420,9 @@ function renderToolkit() {
 let issuesData = null;
 let issuesPoll = null;
 let issuesStarting = false;
+// The open Start project form: the issue that opened it, and what is typed so far.
+// A reload does not re-render the tab while it is open, so typing keeps its focus.
+let issueProjectForm = null;
 const IS_COLORS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
 
 async function loadIssues() {
@@ -2426,7 +2431,7 @@ async function loadIssues() {
   } catch (e) {
     issuesData = { error: String(e) };
   }
-  renderIssues();
+  if (!issueProjectForm) renderIssues();
   clearTimeout(issuesPoll);
   if (currentTab !== "issues") return;
   const running = issuesData.job && issuesData.job.running;
@@ -2451,11 +2456,58 @@ function openProject(id) {
   showTab("projects");
 }
 
+function projectIdFrom(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+}
+
+// Opens the Start project form for one issue; pressing again closes it.
+function startIssueProject(issue) {
+  if (issueProjectForm && issueProjectForm.key === issue.url) issueProjectForm = null;
+  else issueProjectForm = { key: issue.url, title: issue.title, id: projectIdFrom(issue.title), parent: "",
+    repo: issue.repo, issues: [issue.number] };
+  renderIssues();
+}
+
+function issueStartButton(issue) {
+  return el("button", { class: "is-start", title: `Create an empty project linked to #${issue.number}; its design session starts from the issue`,
+    onclick: () => startIssueProject(issue) },
+  issueProjectForm && issueProjectForm.key === issue.url ? "Close" : "Start project");
+}
+
+function issueProjectFormNode(projectList) {
+  const f = issueProjectForm;
+  const id = el("input", { value: f.id, oninput: () => { f.id = id.value; } });
+  const title = el("input", { value: f.title, oninput: () => { f.title = title.value; } });
+  const create = el("button", { class: "primary", onclick: () => submit() }, "Create");
+  const parent = el("select", { onchange: () => { f.parent = parent.value; } }, el("option", { value: "" }, "(top level)"),
+    projectList.map((p) => el("option", { value: p.id, ...(p.id === f.parent ? { selected: "" } : {}) }, p.title)));
+  const submit = async () => {
+    create.disabled = true;
+    create.textContent = "Creating…";
+    const res = await post("/api/projects/create", { id: f.id, title: f.title, parent: f.parent, repo: f.repo, issues: f.issues });
+    if (!res.ok) {
+      create.disabled = false;
+      create.textContent = "Create";
+      return toast(`Create failed: ${res.data.error || res.status}`);
+    }
+    issueProjectForm = null;
+    toast(`Created ${res.data.id}`);
+    openProject(res.data.id);
+  };
+  return el("div", { class: "proj-form" },
+    el("div", { class: "tk-note" }, `Links ${f.repo}#${f.issues[0]}`),
+    el("label", {}, "ID (lowercase letters, digits, and -)", id),
+    el("label", {}, "Title", title),
+    el("label", {}, "Parent project", parent),
+    el("div", {}, create, " ",
+      el("button", { onclick: () => { issueProjectForm = null; renderIssues(); } }, "Cancel")));
+}
+
 function issueDays(iso) {
   return Math.floor((Date.now() - new Date(iso)) / 86400000);
 }
 
-function issueRow(issue, viewer) {
+function issueRow(issue, viewer, projectList) {
   const open = () => post("/api/open", { url: issue.url });
   const projectsHere = {};
   for (const m of issue.mentions || []) {
@@ -2477,7 +2529,9 @@ function issueRow(issue, viewer) {
         (issue.roles || []).includes("author") ? null : el("span", { class: "chip", title: `Opened by ${issue.author || "unknown"}` }, "assigned"),
         others.length ? el("span", { class: "chip", title: others.join(", ") }, `+${others.length} assignee${others.length > 1 ? "s" : ""}`) : null,
         (issue.labels || []).map((l) => el("span", { class: "chip area" }, l)),
-        issue.comments ? el("span", { class: "chip" }, `${issue.comments} comment${issue.comments > 1 ? "s" : ""}`) : null)));
+        issue.comments ? el("span", { class: "chip" }, `${issue.comments} comment${issue.comments > 1 ? "s" : ""}`) : null,
+        issueStartButton(issue)),
+      issueProjectForm && issueProjectForm.key === issue.url ? issueProjectFormNode(projectList) : null));
 }
 
 function renderIssues() {
@@ -2499,7 +2553,8 @@ function renderIssues() {
       busy && job.reclassify ? "Reclassifying…" : "Reclassify all"),
     el("span", { class: "is-status" }, status));
   for (const b of bar.querySelectorAll("button")) b.disabled = busy;
-  const errors = [job.error, data && data.error].filter((e, i, all) => e && all.indexOf(e) === i);
+  const errors = [job.error, data && data.error, d.projects_error && `Project files: ${d.projects_error}`]
+    .filter((e, i, all) => e && all.indexOf(e) === i);
   if (!data) {
     root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)),
       el("div", { class: "empty" }, busy ? "Fetching issues…" : "No issues fetched yet. Press Refresh."));
@@ -2524,10 +2579,11 @@ function renderIssues() {
   const mix = el("div", { class: "is-mix" }, groups.map((g) =>
     el("span", { style: `--c: ${g.color}; flex: ${g.issues.length}`, title: `${g.name}: ${g.issues.length}`,
       onclick: () => { const t = $(g.id); if (t) t.scrollIntoView({ behavior: "smooth" }); } })));
+  const projectList = d.projects || [];
   const panels = groups.map((g) => el("div", { class: "tk-panel is-panel", id: g.id },
     el("h3", { title: g.desc }, el("span", { class: "is-dot", style: `--c: ${g.color}` }), g.name,
       el("span", { class: "tk-note" }, `${g.issues.length} issue${g.issues.length > 1 ? "s" : ""}`)),
-    g.issues.map((i) => issueRow(i, data.viewer))));
+    g.issues.map((i) => issueRow(i, data.viewer, projectList))));
   root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)), kpis, mix,
     ...(list.length ? panels : [el("div", { class: "empty" }, "No open issues.")]));
 }
