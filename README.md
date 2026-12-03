@@ -280,7 +280,8 @@ status comes from `gh` (merged / open / draft / approved), a local branch (WIP),
   Claude session running `/top-down-design <id>`.
 - **Needs you** lists, across projects: decisions in `proposed`, finished or
   stalled design reviews, items ready to start, and your PRs with review
-  comments to answer.
+  comments to answer. It skips a project whose file sets `parked:` (the
+  reason it is on hold) and every sub-project under it.
 - **Reload** refetches every PR state from GitHub now
   (`/api/projects?refresh=1`). When GitHub cannot be reached, the last board
   stays and the toolbar says so; an error in a project file replaces the

@@ -48,7 +48,7 @@ ITEM_KEYS = {"id", "label", "title", "prs", "branch", "depends_on", "after", "op
              "parts"}
 # A group stands for the PRs its parts carry; it names, waits for, and opens nothing itself.
 GROUP_KEYS = {"id", "label", "title", "note", "optional", "parts"}
-PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "reviews", "invariants",
+PROJECT_KEYS = {"id", "title", "doc", "parent", "repo", "worktree", "reason", "parked", "reviews", "invariants",
                 "design_frozen", "courses", "decisions", "items"}
 INVARIANT_KEYS = {"id", "text"}
 COURSE_KEYS = {"slug", "dir"}
@@ -289,6 +289,8 @@ class Project:
     repo: str | None
     worktree: str | None
     reason: str | None = None
+    # Why the project is on hold; a parked project and its sub-projects stay off Needs you.
+    parked: str | None = None
     reviews: list[str] = field(default_factory=list)
     invariants: list[Invariant] = field(default_factory=list)
     design_frozen: list[str] = field(default_factory=list)
@@ -366,6 +368,7 @@ def _load_project(path: Path) -> Project:
         repo=data.get("repo"),
         worktree=data.get("worktree"),
         reason=data.get("reason"),
+        parked=str(data["parked"]) if data.get("parked") else None,
         reviews=_str_list(data.get("reviews"), str(path)),
     )
     for raw in data.get("invariants") or []:
@@ -582,6 +585,15 @@ def _repo_of(tree: Tree, project: Project) -> str | None:
     while project:
         if project.repo:
             return project.repo
+        project = tree.projects.get(project.parent) if project.parent else None
+    return None
+
+
+def _parked_reason(tree: Tree, project: Project) -> str | None:
+    """The `parked` of the project or of its nearest parked ancestor."""
+    while project:
+        if project.parked:
+            return project.parked
         project = tree.projects.get(project.parent) if project.parent else None
     return None
 
@@ -1962,6 +1974,7 @@ def tree_json(tree: Tree) -> dict:
             "page": str(page_path(project)),
             "worktree": project.worktree,
             "repo": _repo_of(tree, project),
+            "parked": _parked_reason(tree, project),
             "done": sum(it.status == "done" for it in live),
             "total": len(live),
             "items": items,

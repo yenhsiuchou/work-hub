@@ -95,6 +95,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .proj-node:hover { background: var(--panel); }
 .proj-node.selected { background: var(--panel); font-weight: 600; }
 .proj-node .count { color: var(--muted); font-weight: normal; }
+.proj-node.proj-group { color: var(--muted); margin-top: 8px; }
 .proj-detail { padding: 8px 0 16px 18px; border-left: 2px solid var(--accent); margin-bottom: 8px; }
 .proj-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
 .proj-head h3 { margin: 0; font-size: 15px; }
@@ -892,6 +893,8 @@ load().then(loadSessions);
 let projectData = null;
 let showProjectForm = false;
 let selectedProject = store("pr-triage-project");
+// The parked group starts collapsed on every page load.
+let showParkedProjects = false;
 let currentTab = store("pr-triage-tab") || "projects";
 
 function showTab(tab) {
@@ -1480,6 +1483,7 @@ function needsYou() {
   const projects = Object.values(projectData.tree.projects);
   const verify = sessions["verify-reviewer-comments"] || {};
   for (const p of projects) {
+    if (p.parked) continue;
     const slots = (projectData.sessions || {})[p.id] || {};
     for (const id of p.design.proposed) {
       const d = p.design.nodes.find((n) => n.id === id);
@@ -1606,9 +1610,22 @@ function renderProjectsContent(root) {
     return root.append(el("div", { class: "empty" }, `Could not load projects: ${projectData.error}${hint}`));
   }
   const { tree } = projectData;
-  // Never chosen: open the first project. "" means the user closed every project.
-  if (selectedProject == null) selectedProject = tree.roots[0];
+  const activeRoots = tree.roots.filter((r) => !tree.projects[r].parked);
+  const parkedRoots = tree.roots.filter((r) => tree.projects[r].parked);
+  // Never chosen: open the first active project. "" means the user closed every project.
+  if (selectedProject == null) selectedProject = activeRoots[0] || "";
   if (selectedProject && !tree.projects[selectedProject]) selectProject("");
+  if (selectedProject && parkedRoots.includes(rootOf(selectedProject))) showParkedProjects = true;
+  const parkedGroup = parkedRoots.length ? [
+    el("div", { class: "proj-node proj-group", onclick: () => {
+      showParkedProjects = !showParkedProjects;
+      // A collapsed group hides its projects, so it also closes the one selected in it.
+      if (!showParkedProjects && parkedRoots.includes(rootOf(selectedProject))) selectProject("");
+      renderProjects();
+    } },
+      el("span", {}, `${showParkedProjects ? "▾" : "▸"} Parked (${parkedRoots.length})`)),
+    showParkedProjects ? parkedRoots.flatMap((r) => projectTreeNodes(r, 1)) : null,
+  ] : null;
   root.append(el("div", {},
     el("div", { class: "proj-toolbar" },
       el("button", { onclick: () => { showProjectForm = !showProjectForm; renderProjects(); } }, showProjectForm ? "Close" : "+ New project"),
@@ -1616,7 +1633,13 @@ function renderProjectsContent(root) {
     showProjectForm ? projectForm(tree) : null,
     buildSlotsLine(),
     needsYou(),
-    tree.roots.length ? tree.roots.flatMap((r) => projectTreeNodes(r, 0)) : el("div", { class: "empty" }, "No projects yet.")));
+    tree.roots.length ? [activeRoots.flatMap((r) => projectTreeNodes(r, 0)), parkedGroup] : el("div", { class: "empty" }, "No projects yet.")));
+}
+
+function rootOf(id) {
+  const projects = projectData.tree.projects;
+  while (projects[id] && projects[id].parent) id = projects[id].parent;
+  return id;
 }
 
 
