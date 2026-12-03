@@ -740,8 +740,8 @@ def overview(job_for=lambda week: None) -> dict:
     week = current_week()
     state = week_state(week, job_for(week))
     today = datetime.now().astimezone()
-    # From Friday on, a week without a started retro is a reminder.
-    remind = state["stage"] == "not_started" and today.weekday() >= 4
+    # From Wednesday on, a week without a started retro is a reminder.
+    remind = state["stage"] == "not_started" and today.weekday() >= 2
     return {"current": state, "history": history(), "remind": remind,
             "metric_labels": {k: list(v) for k, v in METRICS.items()}}
 

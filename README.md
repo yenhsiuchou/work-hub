@@ -332,7 +332,7 @@ and ends when facts are collected.
   drafts again and clears every choice except the note.
 - Next week's retro checks the experiments this week chose, plus the ones it
   adjusted. The metrics table compares the last six weeks.
-- From Friday on, a week without a started retro appears under **Needs you**
+- From Wednesday on, a week without a started retro appears under **Needs you**
   in the Projects tab, as do pending decisions and experiments to apply.
 - `python3 retro.py collect|run|state|close [week]` does the same from the
   command line.
