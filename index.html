@@ -1862,6 +1862,11 @@ function applyStatus(s, work) {
 
 function renderRetro() {
   const root = $("retro");
+  // Chrome scrolls the page when the focused element is removed, so a click on a decision
+  // button, which re-renders the tab, would move the view; dropping the focus first keeps it.
+  // Only a button: blurring an edited input or textarea fires its change handler, which saves.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLButtonElement && root.contains(focused)) focused.blur();
   root.replaceChildren();
   clearTimeout(retroTimer);
   if (!retroData) return root.append(el("div", { class: "empty" }, "Loading…"));
