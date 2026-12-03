@@ -109,12 +109,20 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
   same way as review sessions, by the skill name and one PR number.
 - **Auto-merge** (My PRs; enabled once the PR is approved and every review
   thread is resolved, as of the last Refresh) hands the PR to a watcher in the server, which checks
-  every 3 minutes:
+  every 3 minutes, within seconds after `main` moves (it polls `git ls-remote`
+  every 15 s), and every 15 s while GitHub still reports UNKNOWN merge state:
   - A PR whose base is `main` gets GitHub auto-merge (squash). A stacked PR
     waits; when its parent merges, GitHub retargets it to `main`, and the
     watcher enables auto-merge then.
-  - `main` requires an up-to-date branch, so whenever GitHub reports the PR
-    BEHIND, the watcher runs GitHub's update branch (merges `main` in).
+  - `main` requires an up-to-date branch, so as soon as `main` has commits
+    the PR lacks and only CI is left (approved, no unresolved thread, CI not
+    failed), the watcher runs GitHub's update branch (merges `main` in), even
+    while CI on the old head still runs.
+  - My PRs move one at a time: while one is up to date and waiting on CI, the
+    others show **queued** and wait, so they do not restart each other's CI.
+    The next one is the earliest requested; a PR counts as requested as early
+    as the earliest request in the stack above it, so a parent goes before an
+    unrelated PR its child was requested ahead of.
   - When a retargeted stacked PR conflicts with `main`, the watcher
     cherry-picks the PR's own commits (those that neither the merged parent's
     last head nor `main` reaches) onto `main` in the worktree
@@ -129,7 +137,8 @@ Without VS Code, run `python3 server.py` and open `http://localhost:8765`.
     auto-merge on GitHub.
   The watcher runs only while the server runs; while the laptop sleeps,
   GitHub keeps auto-merge on but nothing updates a BEHIND branch. After
-  waking, the watcher catches up within 3 minutes; **Refresh** makes it check
+  waking, the watcher catches up within 15 seconds if `main` moved, otherwise
+  within 3 minutes; **Refresh** makes it check
   at once, re-enabling auto-merge if it was turned off. VS Code starts the server at
   startup when some PR waits on auto-merge. State: `data/auto_merge.json`.
   `python3 auto_merge.py --dry-run <PR URL>...` prints what the watcher would
