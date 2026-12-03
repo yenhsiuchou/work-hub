@@ -380,12 +380,26 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .tk-hook.off { border: 1.5px solid var(--warn); }
 .tk-hook b { font-weight: 600; font-size: 12px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tk-error { color: var(--warn); font-size: 12px; }
+#issues { display: none; padding: 8px 16px 32px; max-width: 980px; }
+.is-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
+.is-bar .is-status { color: var(--muted); font-size: 12px; margin-left: auto; }
+.is-mix { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px; margin: 0 0 12px; }
+.is-mix span { background: var(--c); min-width: 4px; cursor: pointer; }
+.is-panel h3 .is-dot { width: 9px; height: 9px; border-radius: 2px; background: var(--c); display: inline-block; align-self: center; }
+.is-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 8px; padding: 5px 0; border-top: 1px solid var(--border); }
+.is-row:first-of-type { border-top: 0; }
+.is-row .num { color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; }
+.is-row .num:hover, .is-row .title:hover { color: var(--accent); }
+.is-row .title { cursor: pointer; font-weight: 500; }
+.is-row .summary { color: var(--muted); font-size: 12px; }
+.is-row .chips { margin: 2px 0 0; }
+.is-row .chip.project { background: var(--need-bg); color: var(--need); cursor: pointer; }
 </style>
 </head>
 <body>
 <header>
   <h1>Work Hub</h1>
-  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-retro">Retro</button><button id="tab-toolkit">Toolkit</button></span>
+  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-issues">Issues</button><button id="tab-retro">Retro</button><button id="tab-toolkit">Toolkit</button></span>
   <span id="pr-controls" style="display: contents">
   <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
   <button id="resummarize" title="Ask Claude to summarize every PR again even when its description did not change">Re-summarize</button>
@@ -397,6 +411,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 <main id="list"><div class="empty">Loading…</div></main>
 <section id="projects"><div class="empty">Loading…</div></section>
 <section id="retro"><div class="empty">Loading…</div></section>
+<section id="issues"><div class="empty">Loading…</div></section>
 <section id="toolkit"><div class="empty">Loading…</div></section>
 <div id="toast"></div>
 
@@ -886,15 +901,18 @@ function showTab(tab) {
   $("tab-projects").classList.toggle("active", tab === "projects");
   $("tab-retro").classList.toggle("active", tab === "retro");
   $("tab-toolkit").classList.toggle("active", tab === "toolkit");
+  $("tab-issues").classList.toggle("active", tab === "issues");
   $("pr-controls").style.display = tab === "prs" ? "contents" : "none";
   $("list").style.display = tab === "prs" ? "" : "none";
   $("log").style.visibility = tab === "prs" ? "" : "hidden";
   $("projects").style.display = tab === "projects" ? "block" : "none";
   $("retro").style.display = tab === "retro" ? "block" : "none";
   $("toolkit").style.display = tab === "toolkit" ? "block" : "none";
+  $("issues").style.display = tab === "issues" ? "block" : "none";
   if (tab === "projects") refreshProjects();
   if (tab === "retro") loadRetro();
   if (tab === "toolkit") loadToolkit();
+  if (tab === "issues") loadIssues();
 }
 
 // Items whose brief this page asked for; their session opens when the brief is written.
@@ -2355,6 +2373,125 @@ function renderToolkit() {
     tkMemory(d));
 }
 
+// ---------------------------------------------------------------- Issues tab
+
+let issuesData = null;
+let issuesPoll = null;
+let issuesStarting = false;
+const IS_COLORS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
+
+async function loadIssues() {
+  try {
+    issuesData = await (await fetch("/api/issues", { cache: "no-store" })).json();
+  } catch (e) {
+    issuesData = { error: String(e) };
+  }
+  renderIssues();
+  clearTimeout(issuesPoll);
+  if (currentTab !== "issues") return;
+  const running = issuesData.job && issuesData.job.running;
+  issuesPoll = setTimeout(loadIssues, running ? 3000 : 60000);
+}
+
+async function startIssueRefresh(reclassify) {
+  if (issuesStarting || (issuesData && issuesData.job && issuesData.job.running)) return;
+  // The server queues a press that meets a run the poller started, so it is never lost.
+  if (reclassify && !confirm("Ask Claude to classify every open issue again? The current areas are replaced.")) return;
+  issuesStarting = true;
+  renderIssues();
+  const res = await post("/api/issues/refresh", { reclassify });
+  issuesStarting = false;
+  if (!res.ok) toast(`Refresh failed: ${res.data.error || res.status}`);
+  else if (res.data.job && res.data.job.queued != null) toast("Queued after the running refresh");
+  loadIssues();
+}
+
+function openProject(id) {
+  selectProject(id);
+  showTab("projects");
+}
+
+function issueDays(iso) {
+  return Math.floor((Date.now() - new Date(iso)) / 86400000);
+}
+
+function issueRow(issue, viewer) {
+  const open = () => post("/api/open", { url: issue.url });
+  const projectsHere = {};
+  for (const m of issue.mentions || []) {
+    const p = projectsHere[m.project] = projectsHere[m.project] || { where: [], suggested: m.suggested };
+    p.where.push(m.where);
+  }
+  const others = (issue.assignees || []).filter((a) => a !== viewer);
+  const days = issueDays(issue.created_at);
+  return el("div", { class: "is-row" },
+    el("span", { class: "num", onclick: open, title: issue.repo }, `#${issue.number}`),
+    el("div", {},
+      el("div", { class: "title", onclick: open }, issue.title),
+      issue.summary ? el("div", { class: "summary" }, issue.summary) : null,
+      el("div", { class: "chips" },
+        el("span", { class: `chip ${days >= 60 ? "medium" : ""}`, title: `Opened ${issue.created_at.slice(0, 10)}; updated ${ago(issue.updated_at)}` }, `${days}d`),
+        Object.entries(projectsHere).map(([pid, p]) => p.suggested
+          ? el("span", { class: "chip", title: `Mentioned in the suggested project ${pid}: ${p.where.join(", ")}` }, `${pid} (suggested)`)
+          : el("span", { class: "chip project", title: `Mentioned in ${pid}: ${p.where.join(", ")}`, onclick: () => openProject(pid) }, pid)),
+        (issue.roles || []).includes("author") ? null : el("span", { class: "chip", title: `Opened by ${issue.author || "unknown"}` }, "assigned"),
+        others.length ? el("span", { class: "chip", title: others.join(", ") }, `+${others.length} assignee${others.length > 1 ? "s" : ""}`) : null,
+        (issue.labels || []).map((l) => el("span", { class: "chip area" }, l)),
+        issue.comments ? el("span", { class: "chip" }, `${issue.comments} comment${issue.comments > 1 ? "s" : ""}`) : null)));
+}
+
+function renderIssues() {
+  const root = $("issues");
+  const d = issuesData;
+  if (!d) { root.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
+  if (d.error) { root.replaceChildren(el("div", { class: "retro-warn" }, d.error)); return; }
+  const job = d.job || {};
+  const busy = job.running || issuesStarting;
+  const data = d.data;
+  const status = job.running ? (job.log[job.log.length - 1] || "Working…")
+    : data ? `Fetched ${ago(data.fetched_at)} · classified ${ago(data.classified_at)} by ${data.model}` : "";
+  const bar = el("div", { class: "is-bar" },
+    el("button", { class: "primary", onclick: () => startIssueRefresh(false),
+      title: "Fetch the open issues you opened or are assigned, and classify the new ones" },
+      busy && !job.reclassify ? "Refreshing…" : "Refresh"),
+    el("button", { onclick: () => startIssueRefresh(true),
+      title: "Ask Claude to put every open issue into areas again" },
+      busy && job.reclassify ? "Reclassifying…" : "Reclassify all"),
+    el("span", { class: "is-status" }, status));
+  for (const b of bar.querySelectorAll("button")) b.disabled = busy;
+  const errors = [job.error, data && data.error].filter((e, i, all) => e && all.indexOf(e) === i);
+  if (!data) {
+    root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)),
+      el("div", { class: "empty" }, busy ? "Fetching issues…" : "No issues fetched yet. Press Refresh."));
+    return;
+  }
+  const list = data.issues || [];
+  const groups = Object.keys(data.areas || {}).map((name) => ({ name, desc: data.areas[name], issues: list.filter((i) => i.area === name) }))
+    .filter((g) => g.issues.length).sort((a, b) => b.issues.length - a.issues.length || a.name.localeCompare(b.name));
+  const unclassified = list.filter((i) => !i.area);
+  if (unclassified.length) groups.push({ name: "Unclassified", desc: "Issues Claude has not put into an area yet", issues: unclassified, none: true });
+  groups.forEach((g, i) => { g.color = g.none ? "var(--s-other)" : IS_COLORS[i % IS_COLORS.length]; g.id = `is-area-${i}`; });
+  const mentioned = list.filter((i) => (i.mentions || []).length).length;
+  const oldest = list.length ? Math.max(...list.map((i) => issueDays(i.created_at))) : 0;
+  const tile = (value, label, title, warn) =>
+    el("div", { class: `tile${warn ? " warn" : ""}`, title: title || "" }, el("div", { class: "value" }, String(value)), el("div", { class: "label" }, label));
+  const kpis = el("div", { class: "tk-kpis" },
+    tile(list.length, "Open issues", "Open issues you opened or are assigned"),
+    tile(groups.filter((g) => !g.none).length, "Areas", "The part of the system that owns each fix, chosen by Claude"),
+    tile(mentioned, "In a project", "Issues that a project file or a project brief mentions"),
+    tile(list.filter((i) => issueDays(i.created_at) >= 60).length, "Older than 60d", `Oldest: ${oldest} days`),
+    tile(unclassified.length, "Unclassified", "Issues without an area; Refresh classifies them", unclassified.length > 0));
+  const mix = el("div", { class: "is-mix" }, groups.map((g) =>
+    el("span", { style: `--c: ${g.color}; flex: ${g.issues.length}`, title: `${g.name}: ${g.issues.length}`,
+      onclick: () => { const t = $(g.id); if (t) t.scrollIntoView({ behavior: "smooth" }); } })));
+  const panels = groups.map((g) => el("div", { class: "tk-panel is-panel", id: g.id },
+    el("h3", { title: g.desc }, el("span", { class: "is-dot", style: `--c: ${g.color}` }), g.name,
+      el("span", { class: "tk-note" }, `${g.issues.length} issue${g.issues.length > 1 ? "s" : ""}`)),
+    g.issues.map((i) => issueRow(i, data.viewer))));
+  root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)), kpis, mix,
+    ...(list.length ? panels : [el("div", { class: "empty" }, "No open issues.")]));
+}
+
 // Hover help for every element with a title: shows after HOVER_TIP_DELAY_MS instead of the
 // browser's slower native tooltip. The title moves to data-tip on first hover, so the native
 // one does not show too; a title set again by a later render moves the same way.
@@ -2408,6 +2545,8 @@ window.addEventListener("focus", () => { if (currentTab === "retro") loadRetro()
 $("tab-prs").addEventListener("click", () => showTab("prs"));
 $("tab-retro").addEventListener("click", () => showTab("retro"));
 $("tab-toolkit").addEventListener("click", () => showTab("toolkit"));
+$("tab-issues").addEventListener("click", () => showTab("issues"));
+window.addEventListener("focus", () => { if (currentTab === "issues") loadIssues(); });
 $("tab-projects").addEventListener("click", () => showTab("projects"));
 // A link such as /?project=<id>&view=design opens that project and view.
 (() => {

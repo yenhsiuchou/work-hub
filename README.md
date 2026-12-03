@@ -201,6 +201,7 @@ starting the server to pick another model.
 - `toolkit.py`: the Toolkit tab's inventory and skill usage.
 - `memory_review.py`: the Toolkit tab's memory review and archiving.
 - `rule_review.py`: the Toolkit tab's review of the global rules and their retirement.
+- `issues.py`: the Issues tab's issue fetch, Claude classification into areas, and project mentions.
 - `data/`: last result (`latest.json`), author-reply read marks
   (`replies_read.json`), and auto-merge requests (`auto_merge.json`).
 
@@ -348,6 +349,26 @@ Retro tab and **Needs you** show **Update CLI**, which runs `claude update`.
 The button is disabled, with the reason in its tooltip, while the CLI is up to
 date, an update runs, a Work Hub job uses the CLI, or any other process runs a
 binary of the native install.
+
+## Issues tab
+
+Lists the open issues you opened or are assigned, grouped by area. An area
+is the part of the system that owns the fix (a pass, an analysis, a tool),
+not the feature that exposed the problem.
+
+- `issues.py refresh` fetches the issues with `gh`, asks `claude -p` (no
+  tools, JSON schema) to put each issue without an area into one, with a
+  one-line Chinese summary, and writes `data/issues.json`. Areas and
+  summaries persist in `data/issue_areas.json`; an issue keeps its area
+  until its title changes or you press **Reclassify all**, which sends every
+  open issue and replaces all areas.
+- The PR poller starts the same refresh every 3 minutes, so a new or closed
+  issue shows up without a click; Claude runs only when an issue has no
+  area. After a failed classification the poller does not ask again for the
+  same issues; **Refresh** does.
+- A project chip means a project file or a project brief mentions `#<number>`
+  for that issue; hover for the item, decision, or brief, and click to open
+  the project.
 
 ## Toolkit tab
 

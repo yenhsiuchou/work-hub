@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 import auto_merge
 import build_slot
 import claude_cli
+import issues
 import memory_review
 import projects
 import retro
@@ -82,6 +83,66 @@ class RefreshJob:
         finally:
             with self.lock:
                 self.running = False
+
+
+class IssueJob:
+    """One `issues.refresh` at a time on a thread: fetch the issues and classify the new ones.
+
+    The page's Refresh and Reclassify all start it, and so does each PR poll,
+    which does not ask Claude again for issues whose last classification failed.
+    A button pressed while a run is going is queued and runs right after it;
+    a poll that finds a run going is dropped.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = False
+        self.reclassify = False
+        # The queued button run: None, or whether it reclassifies.
+        self.queued: bool | None = None
+        self.log: list[str] = []
+        self.error: str | None = None
+        self.finished: str | None = None
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"running": self.running, "reclassify": self.reclassify, "queued": self.queued,
+                    "log": self.log[-10:], "error": self.error, "finished": self.finished}
+
+    def start(self, reclassify: bool, retry_failed: bool) -> bool:
+        """Start a run; when one is going, queue a button run (`retry_failed`) and drop a poll. False when dropped."""
+        with self.lock:
+            if self.running:
+                if not retry_failed:
+                    return False
+                self.queued = bool(self.queued) or reclassify
+                return True
+            self.running, self.reclassify, self.log, self.error = True, reclassify, [], None
+        threading.Thread(target=self._run, args=(reclassify, retry_failed), daemon=True).start()
+        return True
+
+    def _append(self, line: str) -> None:
+        with self.lock:
+            self.log.append(line)
+
+    def _run(self, reclassify: bool, retry_failed: bool) -> None:
+        error = None
+        try:
+            error = issues.refresh(reclassify=reclassify, retry_failed=retry_failed, log=self._append)["error"]
+        except Exception as exc:  # report any failure to the page
+            error = f"Issue refresh failed: {exc}"
+            print(error, file=sys.stderr, flush=True)
+        finally:
+            with self.lock:
+                self.error = error
+                self.finished = datetime.now(timezone.utc).isoformat()
+                queued, self.queued = self.queued, None
+                if queued is None:
+                    self.running = False
+                else:
+                    self.reclassify, self.log = queued, []
+            if queued is not None:
+                self._run(queued, True)
 
 
 class BackgroundJobs:
@@ -377,6 +438,11 @@ class PrStatePoller:
         with self.lock:
             self.checked_at = datetime.now(timezone.utc).isoformat()
             self.errors = errors
+        # A poll does not start `claude -p` while the CLI is being replaced.
+        with CLI.lock:
+            updating = CLI.running
+        if not updating:
+            ISSUE_JOB.start(reclassify=False, retry_failed=False)
 
     def start(self) -> None:
         def loop() -> None:
@@ -388,6 +454,7 @@ class PrStatePoller:
 
 
 JOB = RefreshJob()
+ISSUE_JOB = IssueJob()
 PREPARE = PrepareJobs()
 RETRO = RetroJobs()
 MEMORY_REVIEW = MemoryReviewJobs()
@@ -400,6 +467,7 @@ PR_POLLER = PrStatePoller()
 def busy_cli_jobs() -> list[str]:
     """Work Hub jobs that run the `claude` CLI right now."""
     busy = ["PR summaries"] if JOB.snapshot()["running"] else []
+    busy += ["issue classification"] if ISSUE_JOB.snapshot()["running"] else []
     busy += [f"preparing {key}" for key, job in PREPARE.snapshot().items() if job.get("status") == "running"]
     busy += [f"retro {key}" for key, job in RETRO.snapshot().items() if job.get("status") == "running"]
     busy += ["memory review"] if MEMORY_REVIEW.running(MemoryReviewJobs.KEY) else []
@@ -564,6 +632,8 @@ class Handler(BaseHTTPRequestHandler):
                     "pr_poll": PR_POLLER.snapshot(),
                 },
             )
+        if path == "/api/issues":
+            return self._json(HTTPStatus.OK, {"data": issues.load(), "job": ISSUE_JOB.snapshot()})
         if path == "/api/review-sessions":
             return self._json(HTTPStatus.OK, {"sessions": review_sessions.find_review_sessions()})
         if path == "/api/projects":
@@ -633,6 +703,10 @@ class Handler(BaseHTTPRequestHandler):
             # Recheck auto-merge now, e.g. after the laptop slept and main moved on.
             WATCHER.wake()
             return self._json(HTTPStatus.ACCEPTED if started else HTTPStatus.CONFLICT, JOB.snapshot())
+
+        if self.path == "/api/issues/refresh":
+            ISSUE_JOB.start(reclassify=bool(body.get("reclassify")), retry_failed=True)
+            return self._json(HTTPStatus.ACCEPTED, {"data": issues.load(), "job": ISSUE_JOB.snapshot()})
 
         if self.path == "/api/open":
             url = str(body.get("url", ""))
