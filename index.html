@@ -2620,8 +2620,9 @@ function renderIssues() {
 }
 
 // Hover help for every element with a title: shows after HOVER_TIP_DELAY_MS instead of the
-// browser's slower native tooltip. The title moves to data-tip on first hover, so the native
-// one does not show too; a title set again by a later render moves the same way.
+// browser's slower native tooltip, at the bottom right of the mouse like the native one. The
+// title moves to data-tip on first hover, so the native one does not show too; a title set
+// again by a later render moves the same way.
 const HOVER_TIP_DELAY_MS = 150;
 const hoverTip = el("div", { id: "hover-tip", role: "tooltip" });
 document.body.append(hoverTip);
@@ -2634,14 +2635,20 @@ function hideHoverTip() {
   hoverTip.style.display = "none";
 }
 
-function placeHoverTip(target) {
+// Puts the tip at the bottom right of the mouse; near the right or bottom edge of the
+// window it moves to the left of or above the mouse, so it stays on screen.
+function placeHoverTip() {
+  // A fixed box with only `left` set shrinks to the room right of it, so the tip is measured
+  // at the window's top left, where it takes its natural size.
+  hoverTip.style.left = "0px";
+  hoverTip.style.top = "0px";
   hoverTip.style.display = "block";
-  const r = target.getBoundingClientRect();
   const w = hoverTip.offsetWidth, h = hoverTip.offsetHeight;
-  const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
-  const below = r.bottom + 6;
+  const right = mouseX + HOVER_TIP_DX, below = mouseY + HOVER_TIP_DY;
+  const left = right + w > window.innerWidth - 8 ? Math.max(8, mouseX - HOVER_TIP_DX - w) : right;
+  const top = below + h > window.innerHeight - 8 ? Math.max(8, mouseY - h - 6) : below;
   hoverTip.style.left = `${left}px`;
-  hoverTip.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : below}px`;
+  hoverTip.style.top = `${top}px`;
 }
 
 document.addEventListener("mouseover", (ev) => {
@@ -2658,7 +2665,7 @@ document.addEventListener("mouseover", (ev) => {
   hoverTimer = setTimeout(() => {
     if (hoverTarget !== target || !target.isConnected) return;
     hoverTip.textContent = target.dataset.tip;
-    placeHoverTip(target);
+    placeHoverTip();
   }, HOVER_TIP_DELAY_MS);
 });
 // The tip takes no pointer events, so it never covers a button. Leaving the page, scrolling,
@@ -2690,3 +2697,7 @@ showTab(currentTab);
 </body>
 </html>
   const statusZh = job.running ? "執行中的步驟" : data ? `${ago(data.fetched_at)} 從 GitHub 抓取；${ago(data.classified_at)} 由 ${data.model} 分類` : "";
+// The tip's offset from the mouse: right of it, and below the cursor's arrow.
+const HOVER_TIP_DX = 12, HOVER_TIP_DY = 18;
+let mouseX = 0, mouseY = 0;
+document.addEventListener("mousemove", (ev) => { mouseX = ev.clientX; mouseY = ev.clientY; }, { passive: true });
