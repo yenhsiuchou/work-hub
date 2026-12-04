@@ -82,7 +82,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .empty { color: var(--muted); padding: 24px 0; }
 #toast {
   position: fixed; bottom: 14px; right: 16px; background: var(--text); color: var(--bg);
-  padding: 5px 10px; border-radius: 4px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  padding: 5px 10px; border-radius: 4px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 950;
 }
 #toast.show { opacity: .92; }
 .tabs { display: inline-flex; gap: 2px; }
@@ -113,6 +113,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .55; transition: opacity .12s; }
 .edge.after { stroke-dasharray: 5 4; }
 .edge.critical { stroke: var(--accent); stroke-width: 2.4; opacity: .9; }
+.board:not(.focus) .edge.over { opacity: .6; }
 .board.focus .edge { opacity: .08; }
 .board.focus .edge.hl { opacity: 1; }
 .board.focus .card { opacity: .35; }
@@ -190,11 +191,29 @@ h2 .caret { display: inline-block; width: 1.1em; }
 .courses a, .card a.learn { color: var(--accent); cursor: pointer; }
 .course a.chapter { opacity: .85; }
 .card a.learn { font-size: 10.5px; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.band-label { position: absolute; top: 0; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); text-align: center; text-transform: capitalize; }
+.band-label { position: absolute; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); text-align: center; text-transform: capitalize; }
+.band-label.row { text-align: left; }
 .dwarn { font-size: 11px; color: var(--med); margin-top: 3px; }
 .card.decision .head .pill { flex-shrink: 0; }
 .card.decision .head .learn { margin: 0 6px 0 0; }
 .card.decision .ctitle { -webkit-line-clamp: 3; }
+.card.decision { cursor: pointer; }
+.card.decision { --own: var(--muted); }
+.card.decision.done { --own: var(--high); } .card.decision.progress { --own: var(--med); } .card.decision.ready { --own: var(--accent); }
+.card.decision.selected { outline: 2px solid var(--own); outline-offset: -2px; }
+.card.decision .head .serves { margin-left: 6px; font-size: 10.5px; font-weight: 400; color: var(--muted); }
+.invariants .inv { border-radius: 3px; padding: 0 3px; }
+.invariants .inv.hl { background: var(--med-bg); }
+#projects.with-panel { padding-right: calc(min(440px, 92vw) + 16px); }
+#decision-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 92vw); box-sizing: border-box; z-index: 900;
+  overflow-y: auto; padding: 12px 16px 24px; background: var(--panel); color: var(--text); border-left: 1px solid var(--border);
+  box-shadow: -4px 0 14px rgba(0, 0, 0, .12); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#decision-panel .dp-head { display: flex; align-items: center; gap: 8px; }
+#decision-panel .dp-head .dp-close { margin-left: auto; }
+#decision-panel .dp-meta { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+#decision-panel h4 { margin: 12px 0 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+#decision-panel .dp-row { margin: 2px 0; }
+#decision-panel .dp-row a { cursor: pointer; }
 .run.running { color: var(--accent); }
 .run.stalled { color: var(--warn); }
 .run.finished { color: var(--high); }
@@ -1120,6 +1139,7 @@ function openDoc(file) {
 // ---------------------------------------------------------------- progress board
 
 const CARD_W = 236, CARD_H = 108, COL_GAP = 72, ROW_GAP = 18, BAND_H = 24;
+const LEVEL_GAP = 40, CROSS_EDGE_STEP = 16;
 let showDoneItems = store("work-hub-show-done") === "1";
 
 // An item's color class, along Ready -> Local WIP -> Draft -> In review -> Approved -> Done.
@@ -1131,10 +1151,32 @@ function cardClass(n) {
   return "todo";
 }
 
-// Layered layout: a node's column is its longest dependency chain; the order
-// inside a column follows the average row of its neighbors. Nodes with a
-// `band` (decision levels) take the columns to the right of every lower band.
-function layoutBoard(nodes, edges, size) {
+// Order the nodes inside each layer by the average position of their
+// neighbors in the previous layer (forward sweeps) or the next one (backward
+// sweeps). `cols` is a list of layers; each layer is sorted in place.
+function orderLayers(cols, preds, succs) {
+  cols.forEach((c) => c.sort((a, b) => (a.group || "").localeCompare(b.group || "") || a.label.localeCompare(b.label, undefined, { numeric: true })));
+  const row = new Map();
+  cols.forEach((c) => c.forEach((n, i) => row.set(n.qid, i)));
+  const mean = (qs) => qs.length ? qs.reduce((a, q) => a + row.get(q), 0) / qs.length : null;
+  for (let sweep = 0; sweep < 6; sweep++) {
+    const forward = sweep % 2 === 0;
+    const order = forward ? cols.slice(1) : cols.slice(0, -1).reverse();
+    for (const c of order) {
+      const key = new Map(c.map((n) => [n.qid, mean((forward ? preds : succs).get(n.qid)) ?? row.get(n.qid)]));
+      c.sort((a, b) => key.get(a.qid) - key.get(b.qid));
+      c.forEach((n, i) => row.set(n.qid, i));
+    }
+  }
+}
+
+// Layered layout. In "columns" mode a node's column is its longest dependency
+// chain, and nodes with a `band` (decision levels) take the columns to the
+// right of every lower band. In "levelRows" mode each band is a row of its
+// own, stacked from top to bottom with its label above it; inside a band a
+// node's column is its longest chain of dependencies within the same band.
+function layoutBoard(nodes, edges, size, mode = "columns") {
+  if (mode === "levelRows") return layoutLevelRows(nodes, edges, size);
   const preds = new Map(nodes.map((n) => [n.qid, []]));
   const succs = new Map(nodes.map((n) => [n.qid, []]));
   for (const e of edges) { preds.get(e.to).push(e.from); succs.get(e.from).push(e.to); }
@@ -1157,34 +1199,63 @@ function layoutBoard(nodes, edges, size) {
     nextStart = Math.max(nextStart, ...nodes.filter((n) => n.band === b).map((n) => rank.get(n.qid) + 1));
   }
   nodes.forEach((n) => rankOf(n.qid));
+  const cols = [];
+  for (const n of nodes) (cols[rank.get(n.qid)] ||= []).push(n);
+  orderLayers(cols, preds, succs);
+  const top = bandIds.length ? BAND_H : 0;
+  const colHeight = Math.max(...cols.map((c) => c.length)) * (size.h + ROW_GAP) - ROW_GAP;
+  const pos = new Map();
+  cols.forEach((c, ci) => {
+    const offset = top + (colHeight - (c.length * (size.h + ROW_GAP) - ROW_GAP)) / 2;
+    c.forEach((n, i) => pos.set(n.qid, { x: ci * (size.w + COL_GAP), y: offset + i * (size.h + ROW_GAP) }));
+  });
   const bands = bandIds.map((b) => {
     const ranks = nodes.filter((n) => n.band === b).map((n) => rank.get(n.qid));
     const label = nodes.find((n) => n.band === b).bandLabel || "";
-    return { label, x: Math.min(...ranks) * (size.w + COL_GAP), width: (Math.max(...ranks) - Math.min(...ranks) + 1) * (size.w + COL_GAP) - COL_GAP };
+    const first = Math.min(...ranks), last = Math.max(...ranks);
+    return { label, x: first * (size.w + COL_GAP), y: 0, width: (last - first + 1) * (size.w + COL_GAP) - COL_GAP };
   });
-  const cols = [];
-  for (const n of nodes) (cols[rank.get(n.qid)] ||= []).push(n);
-  cols.forEach((c) => c.sort((a, b) => (a.group || "").localeCompare(b.group || "") || a.label.localeCompare(b.label, undefined, { numeric: true })));
-  const row = new Map();
-  const index = () => cols.forEach((c) => c.forEach((n, i) => row.set(n.qid, i)));
-  index();
-  const mean = (qs) => qs.length ? qs.reduce((a, q) => a + row.get(q), 0) / qs.length : null;
-  for (let sweep = 0; sweep < 6; sweep++) {
-    const forward = sweep % 2 === 0;
-    const order = forward ? cols.slice(1) : cols.slice(0, -1).reverse();
-    for (const c of order) {
-      const key = new Map(c.map((n) => [n.qid, mean((forward ? preds : succs).get(n.qid)) ?? row.get(n.qid)]));
-      c.sort((a, b) => key.get(a.qid) - key.get(b.qid));
-      c.forEach((n, i) => row.set(n.qid, i));
-    }
+  return { pos, width: cols.length * (size.w + COL_GAP) - COL_GAP, height: colHeight + top, bands };
+}
+
+function layoutLevelRows(nodes, edges, size) {
+  const bandOf = (n) => n.band ?? -1;
+  const byQid = new Map(nodes.map((n) => [n.qid, n]));
+  const preds = new Map(nodes.map((n) => [n.qid, []]));
+  const succs = new Map(nodes.map((n) => [n.qid, []]));
+  for (const e of edges) {
+    if (bandOf(byQid.get(e.from)) !== bandOf(byQid.get(e.to))) continue;
+    preds.get(e.to).push(e.from); succs.get(e.from).push(e.to);
   }
-  const height = Math.max(...cols.map((c) => c.length)) * (size.h + ROW_GAP) - ROW_GAP;
+  const rank = new Map();
+  const rankOf = (q) => {
+    if (!rank.has(q)) {
+      rank.set(q, 0);
+      rank.set(q, Math.max(0, ...preds.get(q).map((p) => rankOf(p) + 1)));
+    }
+    return rank.get(q);
+  };
+  nodes.forEach((n) => rankOf(n.qid));
+  const bandIds = [...new Set(nodes.map(bandOf))].sort((a, b) => a - b);
   const pos = new Map();
-  cols.forEach((c, ci) => {
-    const top = (height - (c.length * (size.h + ROW_GAP) - ROW_GAP)) / 2;
-    c.forEach((n, i) => pos.set(n.qid, { x: ci * (size.w + COL_GAP), y: top + i * (size.h + ROW_GAP) }));
-  });
-  return { pos, width: cols.length * (size.w + COL_GAP) - COL_GAP, height, bands };
+  const bands = [];
+  let width = 0;
+  let y = 0;
+  for (const b of bandIds) {
+    const cols = [];
+    for (const n of nodes) if (bandOf(n) === b) (cols[rank.get(n.qid)] ||= []).push(n);
+    orderLayers(cols, preds, succs);
+    const bandHeight = Math.max(...cols.map((c) => c.length)) * (size.h + ROW_GAP) - ROW_GAP;
+    bands.push({ label: cols[0][0].bandLabel || "", x: 0, y });
+    cols.forEach((c, ci) => {
+      const offset = y + BAND_H + (bandHeight - (c.length * (size.h + ROW_GAP) - ROW_GAP)) / 2;
+      c.forEach((n, i) => pos.set(n.qid, { x: ci * (size.w + COL_GAP), y: offset + i * (size.h + ROW_GAP) }));
+    });
+    width = Math.max(width, cols.length * (size.w + COL_GAP) - COL_GAP);
+    y += BAND_H + bandHeight + LEVEL_GAP;
+  }
+  bands.forEach((b) => { b.width = width; });
+  return { pos, width, height: y - LEVEL_GAP, bands };
 }
 
 // The button of an item: open its session, start it (preparing the brief
@@ -1278,12 +1349,29 @@ function renderBoard(project) {
 // Lays out cards in columns, draws the dependency curves behind them, and
 // highlights a card's links on hover.
 // `size` is the card size in pixels; the PR board uses the default.
-function drawBoard(nodes, edges, makeCard, size = { w: CARD_W, h: CARD_H }) {
-  const layout = layoutBoard(nodes, edges, size);
-  const { width, bands } = layout;
-  const top = bands.length ? BAND_H : 0;
-  const height = layout.height + top;
-  const pos = new Map([...layout.pos].map(([q, p]) => [q, { x: p.x, y: p.y + top }]));
+// An edge runs from the right side of one card to the left side of the next.
+// On a "levelRows" board an edge between two bands runs from the bottom of its
+// source to the top of its target instead, drawn above the cards: a card it
+// crosses shows the line passing over it, not ending at it. Each card has one
+// anchor for all such edges, at its bottom and top: its center, moved right by
+// CROSS_EDGE_STEP for each card above it in its column (the column centered
+// on the middle), so an edge that passes over a card on its way to a lower one
+// does not run along that card's own edges.
+function drawBoard(nodes, edges, makeCard, size = { w: CARD_W, h: CARD_H }, mode = "columns") {
+  const { pos, width, height, bands } = layoutBoard(nodes, edges, size, mode);
+  const bandOf = new Map(nodes.map((n) => [n.qid, n.band ?? -1]));
+  const anchorX = new Map();
+  if (mode === "levelRows") {
+    const columns = new Map();
+    for (const n of nodes) {
+      const key = `${bandOf.get(n.qid)}:${pos.get(n.qid).x}`;
+      (columns.get(key) || columns.set(key, []).get(key)).push(n.qid);
+    }
+    for (const qids of columns.values()) {
+      qids.sort((p, q) => pos.get(p).y - pos.get(q).y);
+      qids.forEach((q, i) => anchorX.set(q, pos.get(q).x + size.w / 2 + (i - (qids.length - 1) / 2) * CROSS_EDGE_STEP));
+    }
+  }
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("width", width); svg.setAttribute("height", height);
@@ -1296,21 +1384,32 @@ function drawBoard(nodes, edges, makeCard, size = { w: CARD_W, h: CARD_H }) {
     m.append(tip); defs.append(m);
   }
   svg.append(defs);
+  const over = document.createElementNS(NS, "svg");
+  over.setAttribute("width", width); over.setAttribute("height", height);
   const edgeEls = [];
   for (const e of edges) {
     const a = pos.get(e.from), b = pos.get(e.to);
-    const x1 = a.x + size.w, y1 = a.y + size.h / 2, x2 = b.x - 2, y2 = b.y + size.h / 2;
-    const c = Math.max(28, (x2 - x1) / 2);
     const path = document.createElementNS(NS, "path");
-    path.setAttribute("d", `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`);
-    path.setAttribute("class", `edge ${e.kind === "after" ? "after" : ""} ${e.critical ? "critical" : ""}`);
+    const crossBand = mode === "levelRows" && bandOf.get(e.from) !== bandOf.get(e.to);
+    if (crossBand) {
+      const down = b.y > a.y;
+      const x1 = anchorX.get(e.from), y1 = down ? a.y + size.h : a.y;
+      const x2 = anchorX.get(e.to), y2 = down ? b.y - 2 : b.y + size.h + 2;
+      const c = (y2 - y1) / 2;
+      path.setAttribute("d", `M${x1},${y1} C${x1},${y1 + c} ${x2},${y2 - c} ${x2},${y2}`);
+    } else {
+      const x1 = a.x + size.w, y1 = a.y + size.h / 2, x2 = b.x - 2, y2 = b.y + size.h / 2;
+      const c = Math.max(28, (x2 - x1) / 2);
+      path.setAttribute("d", `M${x1},${y1} C${x1 + c},${y1} ${x2 - c},${y2} ${x2},${y2}`);
+    }
+    path.setAttribute("class", `edge ${e.kind === "after" ? "after" : ""} ${e.critical ? "critical" : ""} ${crossBand ? "over" : ""}`);
     path.setAttribute("marker-end", `url(#${e.critical ? "arrow-critical" : "arrow"})`);
-    svg.append(path);
+    (crossBand ? over : svg).append(path);
     edgeEls.push({ e, path });
   }
   const board = el("div", { class: "board", style: `width: ${width}px; height: ${height}px` });
   board.append(svg);
-  for (const b of bands) board.append(el("div", { class: "band-label", style: `left: ${b.x}px; width: ${b.width}px` }, b.label));
+  for (const b of bands) board.append(el("div", { class: `band-label ${mode === "levelRows" ? "row" : ""}`, style: `left: ${b.x}px; top: ${b.y}px; width: ${b.width}px` }, b.label));
   for (const n of nodes) {
     const p = pos.get(n.qid);
     const card = makeCard(n);
@@ -1331,6 +1430,7 @@ function drawBoard(nodes, edges, makeCard, size = { w: CARD_W, h: CARD_H }) {
     });
     board.append(card);
   }
+  if (over.childNodes.length) board.append(over);
   return el("div", { class: "board-wrap" }, board);
 }
 
@@ -1346,25 +1446,95 @@ function decisionPill(d) {
 
 // A card shows the short choice once the decision has one, otherwise the short question;
 // each falls back to the full text, clipped. The hover tip (its title) holds the full decision.
+// The decision shown in the side panel, by qid; null when the panel is closed.
+let selectedDecision = null;
+
+const chapterName = (path) => path.split("/").pop().replace(/\.md$/, "");
+
+// Selecting a decision updates the cards and the panel in place: a full
+// render would rebuild the new-project form and drop what was typed in it.
+function selectDecision(qid) {
+  selectedDecision = qid;
+  const root = $("projects");
+  const previous = decisionPanelState(root);
+  showDecisionPanel(root, previous);
+  root.querySelectorAll(".card.decision").forEach((c) => c.classList.toggle("selected", c.dataset.qid === selectedDecision));
+}
+
+function decisionPanelState(root) {
+  const panel = root.querySelector("#decision-panel");
+  return panel ? { qid: panel.dataset.qid, scrollTop: panel.scrollTop } : null;
+}
+
+// Replace the panel with one for the selected decision, keeping the scroll
+// position when the same decision stays selected.
+function showDecisionPanel(root, previous) {
+  const old = root.querySelector("#decision-panel");
+  if (old) old.remove();
+  const panel = decisionPanel(root);
+  root.classList.toggle("with-panel", !!panel);
+  if (!panel) return;
+  panel.dataset.qid = selectedDecision;
+  root.append(panel);
+  if (previous && previous.qid === selectedDecision) panel.scrollTop = previous.scrollTop;
+}
+
+// The side panel of the selected decision, built from the current project data.
+// It closes itself when the decision is no longer drawn on the page.
+function decisionPanel(root) {
+  if (!selectedDecision) return null;
+  if (![...root.querySelectorAll(".card.decision")].some((c) => c.dataset.qid === selectedDecision)) {
+    selectedDecision = null;
+    return null;
+  }
+  const project = Object.values(projectData.tree.projects).find((p) => p.design && p.design.nodes.some((n) => n.qid === selectedDecision));
+  if (!project) { selectedDecision = null; return null; }
+  const { nodes, edges, invariants } = project.design;
+  const byQid = new Map(nodes.map((n) => [n.qid, n]));
+  const d = byQid.get(selectedDecision);
+  const section = (title, ...rows) => rows.flat().filter(Boolean).length
+    ? [el("h4", {}, title), rows.flat().filter(Boolean)] : null;
+  const row = (...children) => el("div", { class: "dp-row" }, ...children);
+  const link = (n) => row(el("a", { onclick: () => selectDecision(n.qid) }, el("b", {}, n.label)),
+    ` ${n.status === "decided" ? n.short_choice || n.choice || "" : n.short_question || n.question || ""}`);
+  const related = (dir) => edges.filter((e) => (dir === "in" ? e.to : e.from) === d.qid)
+    .map((e) => byQid.get(dir === "in" ? e.from : e.to)).filter(Boolean).map(link);
+  const invariantText = new Map(invariants.map((i) => [i.id, i.text]));
+  return el("aside", { id: "decision-panel" },
+    el("div", { class: "dp-head" }, el("b", {}, d.label), el("span", { class: "pill" }, decisionPill(d)),
+      el("button", { class: "dp-close", title: "關閉（Esc）", onclick: () => selectDecision(null) }, "×")),
+    el("div", { class: "dp-meta" }, [project.title, d.level, d.date].filter(Boolean).join(" · ")),
+    section("Question", d.question && row(d.question)),
+    section("Choice", d.choice && row(d.choice)),
+    section("Serves", d.serves.map((id) => row(el("b", {}, id), invariantText.has(id) ? ` ${invariantText.get(id)}` : ""))),
+    section("Depends on", related("in")),
+    section("Built on by", related("out")),
+    section("Note", d.note && row(d.note)),
+    section("Warnings", d.warnings.map((w) => row(`⚠ ${w}`))),
+    section("Learn", d.learn.map((path) => row(el("a", { title: path, onclick: () => openDoc(path) }, `📖 ${chapterName(path)}`)))));
+}
+
+// Escape closes the panel, except inside a form field, where Escape belongs to the field.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || !selectedDecision || currentTab !== "projects") return;
+  if (ev.target.closest && ev.target.closest("input, textarea, select")) return;
+  selectDecision(null);
+});
+
 function decisionCard(d) {
   const cls = d.status === "decided" ? "done" : d.status === "proposed" || d.status === "reopened" ? "progress"
     : d.status === "superseded" ? "todo superseded" : d.ready ? "ready" : "todo";
   const showChoice = (d.status === "decided" || d.status === "superseded") && d.choice;
   const text = showChoice ? d.short_choice || d.choice : d.short_question || d.question;
-  const chapter = (path) => path.split("/").pop().replace(/\.md$/, "");
-  const part = (label, value) => value ? `${label}\n${value}` : "";
-  const tip = [
-    [d.id, decisionPill(d), d.level, d.date].filter(Boolean).join(" · "),
-    part("Question", d.question),
-    part("Choice", d.choice),
-    part("Serves", d.serves.join(", ")),
-    part("Note", d.note),
-    part("Warnings", d.warnings.map((w) => `⚠ ${w}`).join("\n")),
-    part("Learn", d.learn.map((path) => `📖 ${chapter(path)}`).join("\n")),
-  ].filter(Boolean).join("\n\n");
-  const learn = d.learn.map((path) => el("a", { class: "learn", title: chapter(path), onclick: (e) => { e.stopPropagation(); openDoc(path); } }, "📖"));
-  return el("div", { class: `card decision ${cls} ${d.group ? "grouped" : ""}`, title: tip, "data-qid": d.qid },
-    el("div", { class: "head" }, el("b", {}, d.label), el("span", {}, learn, el("span", { class: "pill" }, decisionPill(d)))),
+  const learn = d.learn.map((path) => el("a", { class: "learn", title: chapterName(path), onclick: (e) => { e.stopPropagation(); openDoc(path); } }, "📖"));
+  const selected = selectedDecision === d.qid ? "selected" : "";
+  return el("div", {
+    class: `card decision ${cls} ${d.group ? "grouped" : ""} ${selected}`, "data-qid": d.qid, "data-serves": d.serves.join(" "),
+    onclick: () => selectDecision(selectedDecision === d.qid ? null : d.qid),
+  },
+    el("div", { class: "head" },
+      el("span", {}, el("b", {}, d.label), d.serves.length ? el("span", { class: "serves", title: "這個決策守的 invariant" }, d.serves.join(" ")) : null),
+      el("span", {}, learn, el("span", { class: "pill" }, decisionPill(d)))),
     el("div", { class: "ctitle" }, text));
 }
 
@@ -1398,8 +1568,23 @@ function renderDesign(project) {
     el("span", { class: `stage ${st.state}`, title: st.detail }, el("b", {}, st.name), el("span", {}, st.detail)),
   ])) : null;
   const runs = d.runs.length ? el("div", { class: "runs" }, d.runs.map(runLine)) : null;
+  // Hovering an invariant dims the board except the decisions that serve it.
+  const highlightServing = (row, id, on) => {
+    row.classList.toggle("hl", on);
+    const b = board.querySelector(".board");
+    if (!b) return;
+    b.classList.toggle("focus", on);
+    for (const card of b.querySelectorAll(".card.decision")) {
+      card.classList.toggle("hl", on && card.dataset.serves.split(" ").includes(id));
+    }
+  };
   const invariants = d.invariants.length ? el("div", { class: "invariants" }, el("b", {}, "Invariants"),
-    d.invariants.map((i) => el("div", {}, el("b", {}, i.id), ` ${i.text}`))) : null;
+    d.invariants.map((i) => {
+      const row = el("div", { class: "inv" }, el("b", {}, i.id), ` ${i.text}`);
+      row.addEventListener("mouseenter", () => highlightServing(row, i.id, true));
+      row.addEventListener("mouseleave", () => highlightServing(row, i.id, false));
+      return row;
+    })) : null;
   const warnings = d.warnings.length ? el("div", { class: "dwarn" }, d.warnings.map((w) => el("div", {}, `⚠ ${w}`))) : null;
   const steps = el("div", { class: "stages" }, d.steps.map((st, i) => [
     i ? el("span", { class: "stage-arrow" }, "→") : null,
@@ -1411,7 +1596,7 @@ function renderDesign(project) {
       c.chapters.map((ch) => el("a", { class: "chapter", title: ch.path, onclick: () => openDoc(ch.path) }, ch.name))))) : null;
   const nodes = d.nodes.map((n) => ({ ...n, bandLabel: n.level ? n.group : "" }));
   const board = d.nodes.length
-    ? drawBoard(nodes, d.edges, decisionCard, DECISION_CARD)
+    ? drawBoard(nodes, d.edges, decisionCard, DECISION_CARD, "levelRows")
     : el("div", { class: "empty" }, "No decisions recorded yet. The design session records them in the project YAML.");
   const legend = d.nodes.length ? el("div", { class: "board-legend" },
     el("span", { class: "l-progress" }, "Needs your decision"), el("span", { class: "l-ready" }, "Ready to decide"),
@@ -1617,8 +1802,10 @@ function renderProjects() {
   const root = $("projects");
   // Boards scroll sideways; a re-render keeps each one where it was.
   const scrolls = [...root.querySelectorAll(".board-wrap")].map((w) => w.scrollLeft);
+  const previous = decisionPanelState(root);
   renderProjectsContent(root);
   root.querySelectorAll(".board-wrap").forEach((w, i) => { if (scrolls[i]) w.scrollLeft = scrolls[i]; });
+  showDecisionPanel(root, previous);
 }
 
 function renderProjectsContent(root) {
