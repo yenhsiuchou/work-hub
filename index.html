@@ -2762,6 +2762,7 @@ function renderIssues() {
   const data = d.data;
   const status = job.running ? (job.log[job.log.length - 1] || "Working…")
     : data ? `Fetched ${ago(data.fetched_at)} · classified ${ago(data.classified_at)} by ${data.model}` : "";
+  const statusZh = job.running ? "執行中的步驟" : data ? `${ago(data.fetched_at)} 從 GitHub 抓取；${ago(data.classified_at)} 由 ${data.model} 分類` : "";
   const bar = el("div", { class: "is-bar" },
     el("button", { class: "primary", onclick: () => startIssueRefresh(false),
       title: "重新整理：抓你開的或指派給你的 open issue，並分類新的 issue" },
@@ -2811,6 +2812,10 @@ function renderIssues() {
 // title moves to data-tip on first hover, so the native one does not show too; a title set
 // again by a later render moves the same way.
 const HOVER_TIP_DELAY_MS = 150;
+// The tip's offset from the mouse: right of it, and below the cursor's arrow.
+const HOVER_TIP_DX = 12, HOVER_TIP_DY = 18;
+let mouseX = 0, mouseY = 0;
+document.addEventListener("mousemove", (ev) => { mouseX = ev.clientX; mouseY = ev.clientY; }, { passive: true });
 const hoverTip = el("div", { id: "hover-tip", role: "tooltip" });
 document.body.append(hoverTip);
 let hoverTarget = null;
@@ -2883,8 +2888,3 @@ showTab(currentTab);
 </script>
 </body>
 </html>
-  const statusZh = job.running ? "執行中的步驟" : data ? `${ago(data.fetched_at)} 從 GitHub 抓取；${ago(data.classified_at)} 由 ${data.model} 分類` : "";
-// The tip's offset from the mouse: right of it, and below the cursor's arrow.
-const HOVER_TIP_DX = 12, HOVER_TIP_DY = 18;
-let mouseX = 0, mouseY = 0;
-document.addEventListener("mousemove", (ev) => { mouseX = ev.clientX; mouseY = ev.clientY; }, { passive: true });
