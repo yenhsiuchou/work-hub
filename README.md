@@ -371,13 +371,15 @@ not the feature that exposed the problem.
 
 - `issues.py refresh` fetches the issues with `gh`, asks `claude -p` (no
   tools, JSON schema) to put each issue without an area into one, with a
-  one-line Chinese summary, and writes `data/issues.json`. Areas and
-  summaries persist in `data/issue_areas.json`; an issue keeps its area
-  until its title changes or you press **Reclassify all**, which sends every
-  open issue and replaces all areas.
+  one-line summary in English (shown on the page) and in Chinese (shown on
+  hover), and writes `data/issues.json`. Areas and summaries persist in
+  `data/issue_areas.json`; an issue keeps its area until its title changes
+  or you press **Reclassify all**, which sends every open issue and replaces
+  all areas. An entry from before the English summary has only the Chinese
+  one, so the next refresh classifies it again.
 - The PR poller starts the same refresh every 3 minutes, so a new or closed
   issue shows up without a click; Claude runs only when an issue has no
-  area. After a failed classification the poller does not ask again for the
+  area or no English summary. After a failed classification the poller does not ask again for the
   same issues; **Refresh** does.
 - A project chip means a project lists the issue in its `issues:`, or a
   project file or a project brief mentions `#<number>` for that issue; hover

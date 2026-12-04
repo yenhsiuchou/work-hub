@@ -3,7 +3,10 @@
     fetch      two GitHub searches, the open issues the viewer opened and the
                ones assigned to the viewer, merged by URL
     classify   one tool-less `claude -p` run gives each issue that has no area
-               yet an area and a one-line Chinese summary; it reuses the
+               yet an area and a one-line summary in English (`summary`, shown
+               on the page) and in Chinese (`summary_zh`, shown on hover);
+               an entry kept from before the English summary has only a
+               Chinese `summary` and is classified again. It reuses the
                existing areas and adds one only when none fits. An issue keeps
                its area until the user presses Reclassify all, which sends
                every open issue and replaces all areas. An issue whose title
@@ -82,8 +85,9 @@ CLASSIFY_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"url": {"type": "string"}, "area": {"type": "string"}, "summary": {"type": "string"}},
-                "required": ["url", "area", "summary"],
+                "properties": {"url": {"type": "string"}, "area": {"type": "string"},
+                               "summary": {"type": "string"}, "summary_zh": {"type": "string"}},
+                "required": ["url", "area", "summary", "summary_zh"],
             },
         },
     },
@@ -262,9 +266,11 @@ Rules:
   and names the component, for example "NoC lowering" or "Task merging".
 - An area description is one sentence in Chinese, technical terms in English:
   what the area covers.
-- A summary is one line in Chinese, technical terms in English, at most
-  {SUMMARY_MAX_CHARS} characters: what is wrong or missing. Do not repeat the
-  title word for word, and do not name issue or PR numbers.
+- A summary is one line in simple English, at most {SUMMARY_MAX_CHARS}
+  characters: what is wrong or missing. Do not repeat the title word for
+  word, and do not name issue or PR numbers.
+- summary_zh is the same summary in Chinese, technical terms in English, at
+  most {SUMMARY_MAX_CHARS} characters.
 - Return in "areas" every area that you assign an issue to (existing ones
   with their current description), and in "issues" every issue above,
   each once, by its exact url."""
@@ -303,14 +309,29 @@ def _validate(result, todo: list[dict], areas: dict) -> tuple[dict, dict]:
             raise IssuesError(f"unexpected or repeated issue in the classification: {entry!r}"[:300])
         if entry.get("area") not in named:
             raise IssuesError(f"issue {entry['url']} is put in an area that is not listed: {entry.get('area')!r}")
-        summary = str(entry.get("summary", "")).strip()
-        if not summary or len(summary) > SUMMARY_MAX_CHARS * 2:
-            raise IssuesError(f"bad summary for {entry['url']}: {summary!r}"[:300])
-        got[entry["url"]] = {"area": entry["area"], "summary": summary}
+        summaries = {}
+        for key in ("summary", "summary_zh"):
+            text = str(entry.get(key, "")).strip()
+            if not text or len(text) > SUMMARY_MAX_CHARS * 2:
+                raise IssuesError(f"bad {key} for {entry['url']}: {text!r}"[:300])
+            summaries[key] = text
+        got[entry["url"]] = {"area": entry["area"], **summaries}
     missing = wanted - set(got)
     if missing:
         raise IssuesError(f"the classification left out {len(missing)} issues")
     return named, got
+
+
+def _entry_current(entry, issue: dict) -> bool:
+    """Whether a kept classification entry still covers the issue: same title, and both summaries."""
+    return isinstance(entry, dict) and entry.get("title_key") == _title_key(issue) and "summary_zh" in entry
+
+
+def _entry_summaries(entry: dict) -> tuple[str | None, str | None]:
+    """The English and Chinese summary of a kept entry; one from before the English summary has only Chinese."""
+    if "summary_zh" in entry:
+        return entry.get("summary"), entry.get("summary_zh")
+    return None, entry.get("summary")
 
 
 def classify(issues: list[dict], kept: dict, reclassify: bool) -> dict:
@@ -323,8 +344,7 @@ def classify(issues: list[dict], kept: dict, reclassify: bool) -> dict:
     old = {} if reclassify else kept["issues"]
     current = {i["url"]: i for i in issues}
     entries = {url: e for url, e in old.items()
-               if url in current and isinstance(e, dict) and e.get("title_key") == _title_key(current[url])
-               and e.get("area") in areas}
+               if url in current and _entry_current(e, current[url]) and e.get("area") in areas}
     todo = [i for i in issues if i["url"] not in entries]
     if todo:
         members: dict[str, list[str]] = {}
@@ -342,9 +362,7 @@ def classify(issues: list[dict], kept: dict, reclassify: bool) -> dict:
 
 
 def _unclassified(issues: list[dict], kept: dict) -> list[str]:
-    return sorted(i["url"] for i in issues
-                  if not isinstance(kept["issues"].get(i["url"]), dict)
-                  or kept["issues"][i["url"]].get("title_key") != _title_key(i))
+    return sorted(i["url"] for i in issues if not _entry_current(kept["issues"].get(i["url"]), i))
 
 
 def refresh(reclassify: bool = False, retry_failed: bool = True, log=print) -> dict:
@@ -383,7 +401,8 @@ def refresh(reclassify: bool = False, retry_failed: bool = True, log=print) -> d
             entry = classification["issues"].get(issue["url"])
             fresh = isinstance(entry, dict) and entry.get("title_key") == _title_key(issue)
             issue["area"] = entry["area"] if fresh and entry.get("area") in classification["areas"] else None
-            issue["summary"] = entry.get("summary") if fresh else None
+            # A failed classification keeps an old entry, so its Chinese summary still shows on hover.
+            issue["summary"], issue["summary_zh"] = _entry_summaries(entry) if fresh else (None, None)
             issue["mentions"] = places.get((issue["repo"], issue["number"]), [])
             issue.pop("body", None)
         result = {"viewer": viewer, "fetched_at": datetime.now(timezone.utc).isoformat(),

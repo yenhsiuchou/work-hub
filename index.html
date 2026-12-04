@@ -404,7 +404,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 <body>
 <header>
   <h1>Work Hub</h1>
-  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-issues">Issues</button><button id="tab-retro" title="每週回顧">Retro</button><button id="tab-toolkit">Toolkit</button></span>
+  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-issues" title="你開的或指派給你的 open issue">Issues</button><button id="tab-retro" title="每週回顧">Retro</button><button id="tab-toolkit">Toolkit</button></span>
   <span id="pr-controls" style="display: contents">
   <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
   <button id="resummarize" title="Ask Claude to summarize every PR again even when its description did not change">Re-summarize</button>
@@ -2496,17 +2496,19 @@ function startIssueProject(issue) {
 }
 
 function issueStartButton(issue) {
-  return el("button", { class: "is-start", title: `Create an empty project linked to #${issue.number}; its design session starts from the issue`,
+  const open = issueProjectForm && issueProjectForm.key === issue.url;
+  return el("button", { class: "is-start", title: open ? "關閉建立 project 的表單"
+      : `建立一個連到 #${issue.number} 的空 project；它的 design session 從這個 issue 開始`,
     onclick: () => startIssueProject(issue) },
-  issueProjectForm && issueProjectForm.key === issue.url ? "Close" : "Start project");
+  open ? "Close" : "Start project");
 }
 
 function issueProjectFormNode(projectList) {
   const f = issueProjectForm;
   const id = el("input", { value: f.id, oninput: () => { f.id = id.value; } });
   const title = el("input", { value: f.title, oninput: () => { f.title = title.value; } });
-  const create = el("button", { class: "primary", onclick: () => submit() }, "Create");
-  const parent = el("select", { onchange: () => { f.parent = parent.value; } }, el("option", { value: "" }, "(top level)"),
+  const create = el("button", { class: "primary", title: "建立 project", onclick: () => submit() }, "Create");
+  const parent = el("select", { onchange: () => { f.parent = parent.value; } }, el("option", { value: "", title: "最上層，沒有 parent" }, "(top level)"),
     projectList.map((p) => el("option", { value: p.id, ...(p.id === f.parent ? { selected: "" } : {}) }, p.title)));
   const submit = async () => {
     create.disabled = true;
@@ -2522,12 +2524,12 @@ function issueProjectFormNode(projectList) {
     openProject(res.data.id);
   };
   return el("div", { class: "proj-form" },
-    el("div", { class: "tk-note" }, `Links ${f.repo}#${f.issues[0]}`),
-    el("label", {}, "ID (lowercase letters, digits, and -)", id),
-    el("label", {}, "Title", title),
-    el("label", {}, "Parent project", parent),
+    el("div", { class: "tk-note", title: `連到 ${f.repo}#${f.issues[0]}` }, `Links ${f.repo}#${f.issues[0]}`),
+    el("label", { title: "ID（小寫字母、數字和 -）" }, "ID (lowercase letters, digits, and -)", id),
+    el("label", { title: "標題" }, "Title", title),
+    el("label", { title: "上層 project" }, "Parent project", parent),
     el("div", {}, create, " ",
-      el("button", { onclick: () => { issueProjectForm = null; renderIssues(); } }, "Cancel")));
+      el("button", { title: "取消", onclick: () => { issueProjectForm = null; renderIssues(); } }, "Cancel")));
 }
 
 function issueDays(iso) {
@@ -2544,19 +2546,21 @@ function issueRow(issue, viewer, projectList) {
   const others = (issue.assignees || []).filter((a) => a !== viewer);
   const days = issueDays(issue.created_at);
   return el("div", { class: "is-row" },
-    el("span", { class: "num", onclick: open, title: issue.repo }, `#${issue.number}`),
+    el("span", { class: "num", onclick: open, title: `${issue.repo}：在 GitHub 打開` }, `#${issue.number}`),
     el("div", {},
-      el("div", { class: "title", onclick: open }, issue.title),
-      issue.summary ? el("div", { class: "summary" }, issue.summary) : null,
+      // The Chinese summary is the hover of the title and of the English summary; an entry
+      // classified before the English summary has only the Chinese one.
+      el("div", { class: "title", onclick: open, title: issue.summary_zh || "在 GitHub 打開" }, issue.title),
+      issue.summary ? el("div", { class: "summary", title: issue.summary_zh || "" }, issue.summary) : null,
       el("div", { class: "chips" },
-        el("span", { class: `chip ${days >= 60 ? "medium" : ""}`, title: `Opened ${issue.created_at.slice(0, 10)}; updated ${ago(issue.updated_at)}` }, `${days}d`),
+        el("span", { class: `chip ${days >= 60 ? "medium" : ""}`, title: `開於 ${issue.created_at.slice(0, 10)}；${days} 天前；最後更新 ${ago(issue.updated_at)}` }, `${days}d`),
         Object.entries(projectsHere).map(([pid, p]) => p.suggested
-          ? el("span", { class: "chip", title: `Mentioned in the suggested project ${pid}: ${p.where.join(", ")}` }, `${pid} (suggested)`)
-          : el("span", { class: "chip project", title: `Mentioned in ${pid}: ${p.where.join(", ")}`, onclick: () => openProject(pid) }, pid)),
-        (issue.roles || []).includes("author") ? null : el("span", { class: "chip", title: `Opened by ${issue.author || "unknown"}` }, "assigned"),
-        others.length ? el("span", { class: "chip", title: others.join(", ") }, `+${others.length} assignee${others.length > 1 ? "s" : ""}`) : null,
-        (issue.labels || []).map((l) => el("span", { class: "chip area" }, l)),
-        issue.comments ? el("span", { class: "chip" }, `${issue.comments} comment${issue.comments > 1 ? "s" : ""}`) : null,
+          ? el("span", { class: "chip", title: `在建議的 project ${pid} 中提到：${p.where.join(", ")}` }, `${pid} (suggested)`)
+          : el("span", { class: "chip project", title: `在 ${pid} 中提到：${p.where.join(", ")}；點一下打開 project`, onclick: () => openProject(pid) }, pid)),
+        (issue.roles || []).includes("author") ? null : el("span", { class: "chip", title: `指派給你；由 ${issue.author || "unknown"} 開的` }, "assigned"),
+        others.length ? el("span", { class: "chip", title: `其他 assignee：${others.join(", ")}` }, `+${others.length} assignee${others.length > 1 ? "s" : ""}`) : null,
+        (issue.labels || []).map((l) => el("span", { class: "chip area", title: `label：${l}` }, l)),
+        issue.comments ? el("span", { class: "chip", title: `${issue.comments} 則留言` }, `${issue.comments} comment${issue.comments > 1 ? "s" : ""}`) : null,
         issueStartButton(issue)),
       issueProjectForm && issueProjectForm.key === issue.url ? issueProjectFormNode(projectList) : null));
 }
@@ -2573,46 +2577,46 @@ function renderIssues() {
     : data ? `Fetched ${ago(data.fetched_at)} · classified ${ago(data.classified_at)} by ${data.model}` : "";
   const bar = el("div", { class: "is-bar" },
     el("button", { class: "primary", onclick: () => startIssueRefresh(false),
-      title: "Fetch the open issues you opened or are assigned, and classify the new ones" },
+      title: "重新整理：抓你開的或指派給你的 open issue，並分類新的 issue" },
       busy && !job.reclassify ? "Refreshing…" : "Refresh"),
     el("button", { onclick: () => startIssueRefresh(true),
-      title: "Ask Claude to put every open issue into areas again" },
+      title: "全部重新分類：請 Claude 把每個 open issue 重新分到各個 area" },
       busy && job.reclassify ? "Reclassifying…" : "Reclassify all"),
-    el("span", { class: "is-status" }, status));
+    el("span", { class: "is-status", title: statusZh }, status));
   for (const b of bar.querySelectorAll("button")) b.disabled = busy;
   const errors = [job.error, data && data.error, d.projects_error && `Project files: ${d.projects_error}`]
     .filter((e, i, all) => e && all.indexOf(e) === i);
   if (!data) {
     root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)),
-      el("div", { class: "empty" }, busy ? "Fetching issues…" : "No issues fetched yet. Press Refresh."));
+      el("div", { class: "empty", title: busy ? "正在抓 issue…" : "還沒抓過 issue。按 Refresh。" }, busy ? "Fetching issues…" : "No issues fetched yet. Press Refresh."));
     return;
   }
   const list = data.issues || [];
   const groups = Object.keys(data.areas || {}).map((name) => ({ name, desc: data.areas[name], issues: list.filter((i) => i.area === name) }))
     .filter((g) => g.issues.length).sort((a, b) => b.issues.length - a.issues.length || a.name.localeCompare(b.name));
   const unclassified = list.filter((i) => !i.area);
-  if (unclassified.length) groups.push({ name: "Unclassified", desc: "Issues Claude has not put into an area yet", issues: unclassified, none: true });
+  if (unclassified.length) groups.push({ name: "Unclassified", desc: "未分類：Claude 還沒分到任何 area 的 issue", issues: unclassified, none: true });
   groups.forEach((g, i) => { g.color = g.none ? "var(--s-other)" : IS_COLORS[i % IS_COLORS.length]; g.id = `is-area-${i}`; });
   const mentioned = list.filter((i) => (i.mentions || []).length).length;
   const oldest = list.length ? Math.max(...list.map((i) => issueDays(i.created_at))) : 0;
   const tile = (value, label, title, warn) =>
     el("div", { class: `tile${warn ? " warn" : ""}`, title: title || "" }, el("div", { class: "value" }, String(value)), el("div", { class: "label" }, label));
   const kpis = el("div", { class: "tk-kpis" },
-    tile(list.length, "Open issues", "Open issues you opened or are assigned"),
-    tile(groups.filter((g) => !g.none).length, "Areas", "The part of the system that owns each fix, chosen by Claude"),
-    tile(mentioned, "In a project", "Issues that a project file or a project brief mentions"),
-    tile(list.filter((i) => issueDays(i.created_at) >= 60).length, "Older than 60d", `Oldest: ${oldest} days`),
-    tile(unclassified.length, "Unclassified", "Issues without an area; Refresh classifies them", unclassified.length > 0));
+    tile(list.length, "Open issues", "open issue：你開的或指派給你的"),
+    tile(groups.filter((g) => !g.none).length, "Areas", "area：負責修這個問題的系統部分，由 Claude 決定"),
+    tile(mentioned, "In a project", "在 project 中：被 project 檔或 project brief 提到的 issue"),
+    tile(list.filter((i) => issueDays(i.created_at) >= 60).length, "Older than 60d", `超過 60 天；最舊的 ${oldest} 天`),
+    tile(unclassified.length, "Unclassified", "未分類：沒有 area 的 issue；Refresh 會分類它們", unclassified.length > 0));
   const mix = el("div", { class: "is-mix" }, groups.map((g) =>
-    el("span", { style: `--c: ${g.color}; flex: ${g.issues.length}`, title: `${g.name}: ${g.issues.length}`,
+    el("span", { style: `--c: ${g.color}; flex: ${g.issues.length}`, title: `${g.name}：${g.issues.length} 個 issue；點一下跳過去`,
       onclick: () => { const t = $(g.id); if (t) t.scrollIntoView({ behavior: "smooth" }); } })));
   const projectList = d.projects || [];
   const panels = groups.map((g) => el("div", { class: "tk-panel is-panel", id: g.id },
     el("h3", { title: g.desc }, el("span", { class: "is-dot", style: `--c: ${g.color}` }), g.name,
-      el("span", { class: "tk-note" }, `${g.issues.length} issue${g.issues.length > 1 ? "s" : ""}`)),
+      el("span", { class: "tk-note", title: `${g.issues.length} 個 issue` }, `${g.issues.length} issue${g.issues.length > 1 ? "s" : ""}`)),
     g.issues.map((i) => issueRow(i, data.viewer, projectList))));
   root.replaceChildren(bar, ...errors.map((e) => el("div", { class: "retro-warn" }, e)), kpis, mix,
-    ...(list.length ? panels : [el("div", { class: "empty" }, "No open issues.")]));
+    ...(list.length ? panels : [el("div", { class: "empty", title: "沒有 open issue" }, "No open issues.")]));
 }
 
 // Hover help for every element with a title: shows after HOVER_TIP_DELAY_MS instead of the
@@ -2685,3 +2689,4 @@ showTab(currentTab);
 </script>
 </body>
 </html>
+  const statusZh = job.running ? "執行中的步驟" : data ? `${ago(data.fetched_at)} 從 GitHub 抓取；${ago(data.classified_at)} 由 ${data.model} 分類` : "";
