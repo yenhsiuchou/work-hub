@@ -5,8 +5,9 @@ One retro is one directory under the retros root, named by ISO week
 from them and nothing else:
 
     facts.json      what happened in the period; written by `collect`, no LLM
-    draft.json      frictions and experiment candidates; written by a
-                    `claude -p` run of the weekly-retro skill
+    draft.json      frictions and experiment candidates, each with its Chinese
+                    hover text under `zh`; written by a `claude -p` run of the
+                    weekly-retro skill
     decisions.json  the user's choices; written only through `decide`
     retro.md        the closed record; written by `close`
 
@@ -537,6 +538,8 @@ def validate_draft(draft) -> None:
         ids = [x.get("id") for x in draft[section]]
         if None in ids or len(set(ids)) != len(ids):
             raise RetroError(f"draft.json {section} needs a unique id on each entry")
+    # `zh` and `summary_zh` are hover text only and are not checked: the page skips
+    # a missing or malformed value, so it never makes a draft invalid.
     for c in draft["candidates"]:
         if c.get("landing") not in LANDINGS:
             raise RetroError(f"candidate {c.get('id')} landing must be one of {', '.join(LANDINGS)}")

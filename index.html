@@ -404,7 +404,7 @@ h2 .caret { display: inline-block; width: 1.1em; }
 <body>
 <header>
   <h1>Work Hub</h1>
-  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-issues">Issues</button><button id="tab-retro">Retro</button><button id="tab-toolkit">Toolkit</button></span>
+  <span class="tabs"><button id="tab-projects" class="active">Projects</button><button id="tab-prs">PRs</button><button id="tab-issues">Issues</button><button id="tab-retro" title="每週回顧">Retro</button><button id="tab-toolkit">Toolkit</button></span>
   <span id="pr-controls" style="display: contents">
   <button id="refresh" class="primary" title="Fetch PRs and rank them; reuse the last ranking when no description changed">Refresh</button>
   <button id="resummarize" title="Ask Claude to summarize every PR again even when its description did not change">Re-summarize</button>
@@ -1688,9 +1688,11 @@ async function retroPost(path, body) {
 
 const decideRetro = (kind, id, value) => retroPost("/api/retro/decide", { kind, id, value });
 
+// Each stage: its label, its chip class, and its Chinese hover text.
 const STAGE = {
-  not_started: ["Not started", ""], running: ["Collecting and drafting…", "medium"], failed: ["Draft failed", "warn"],
-  needs_you: ["Needs your decisions", "medium"], applying: ["Apply and close", "medium"], closed: ["Closed", "high"],
+  not_started: ["Not started", "", "還沒開始"], running: ["Collecting and drafting…", "medium", "正在收集資料並寫草稿…"],
+  failed: ["Draft failed", "warn", "草稿失敗"], needs_you: ["Needs your decisions", "medium", "等你做決定"],
+  applying: ["Apply and close", "medium", "套用並結束這週"], closed: ["Closed", "high", "已結束"],
 };
 
 function localTime(iso) {
@@ -1717,19 +1719,22 @@ function retroSessionButton(role, startLabel, openLabel) {
 }
 
 // The week's metrics in three groups of tiles; the rest fold under "More".
-// dir: 1 when higher is better, -1 when lower is better, 0 when neither.
+// dir: 1 when higher is better, -1 when lower is better, 0 when neither. Each group
+// and tile ends with its Chinese hover text.
 const METRIC_GROUPS = [
-  ["Output", [["prs_merged", "PRs merged", "", 1, "Your PRs merged in the period"],
-              ["prs_opened", "PRs opened", "", 0, "Your PRs opened in the period"]]],
-  ["Waiting", [["cycle_days_median", "PR cycle", " d", -1, "Days from opening a PR to merging it, median"],
-               ["first_review_hours_median", "To first review", " h", -1, "Hours from opening a PR to its first review, median"]]],
-  ["Effort", [["claude_active_hours", "Claude active", " h", 0, "Active hours across Claude sessions"],
-              ["reviews_given", "Reviews given", "", 0, "Reviews you gave on others' PRs"]]],
+  ["Output", "產出", [["prs_merged", "PRs merged", "", 1, "merge 的 PR：這段期間你 merge 的 PR 數"],
+              ["prs_opened", "PRs opened", "", 0, "開的 PR：這段期間你開的 PR 數"]]],
+  ["Waiting", "等待", [["cycle_days_median", "PR cycle", " d", -1, "PR 週期：從開 PR 到 merge 的天數（中位數）"],
+               ["first_review_hours_median", "To first review", " h", -1, "到第一個 review：從開 PR 到第一個 review 的小時數（中位數）"]]],
+  ["Effort", "投入", [["claude_active_hours", "Claude active", " h", 0, "Claude 活躍時數：所有 Claude session 的活躍時數"],
+              ["reviews_given", "Reviews given", "", 0, "給出的 review：你在別人 PR 上的 review 數"]]],
 ];
 const METRIC_MORE = [
-  ["planned_share", "", "% of merged PRs in a project"], ["merged_lines_median", "", " lines per merged PR"],
-  ["reviews_per_merged_pr", "", " reviews per merged PR"], ["active_branches", "", " active branches"],
-  ["claude_sessions", "", " Claude sessions"], ["codex_sessions", "", " Codex sessions"],
+  ["planned_share", "", "% of merged PRs in a project", "merge 的 PR 中屬於某個 project 的比例"],
+  ["merged_lines_median", "", " lines per merged PR", "每個 merge 的 PR 的行數（中位數）"],
+  ["reviews_per_merged_pr", "", " reviews per merged PR", "每個 merge 的 PR 收到的 review 數"],
+  ["active_branches", "", " active branches", "活躍的 branch 數"],
+  ["claude_sessions", "", " Claude sessions", "Claude session 數"], ["codex_sessions", "", " Codex sessions", "Codex session 數"],
 ];
 
 function metricValue(key, v, unit) {
@@ -1756,12 +1761,14 @@ function metricsTable() {
       el("div", { class: "label" }, label),
       delta ? el("div", { class: `delta ${cls}` }, delta) : null);
   };
-  const more = METRIC_MORE.filter(([k]) => now[k] != null)
-    .map(([k, pre, unit]) => `${pre}${pre ? " " : ""}${metricValue(k, now[k], unit)}`);
+  const shownMore = METRIC_MORE.filter(([k]) => now[k] != null);
+  const more = shownMore.map(([k, pre, unit]) => `${pre}${pre ? " " : ""}${metricValue(k, now[k], unit)}`);
+  const moreZh = shownMore.map(([k, , , zh]) => `${zh}：${metricValue(k, now[k], k === "planned_share" ? "%" : "")}`);
   return el("div", { class: "metric-panel" },
-    el("div", { class: "metric-groups" }, METRIC_GROUPS.map(([name, items]) =>
-      el("div", { class: "metric-group" }, el("h4", {}, name), el("div", { class: "tiles" }, items.map(tile))))),
-    more.length ? el("details", { class: "metric-more" }, el("summary", {}, "More"), el("div", { class: "detail" }, more.join(" · "))) : null);
+    el("div", { class: "metric-groups" }, METRIC_GROUPS.map(([name, zh, items]) =>
+      el("div", { class: "metric-group" }, el("h4", { title: zh }, name), el("div", { class: "tiles" }, items.map(tile))))),
+    more.length ? el("details", { class: "metric-more" }, el("summary", { title: "更多指標" }, "More"),
+      el("div", { class: "detail", title: moreZh.join("\n") }, more.join(" · "))) : null);
 }
 
 // Updates the `claude` CLI that Work Hub runs; disabled, with the reason, whenever an update cannot run.
@@ -1788,7 +1795,7 @@ function cliUpdateButton(cli, reload) {
 function cliLine(cli) {
   if (!cli) return null;
   const failed = cli.last && !cli.last.ok;
-  return el("div", { class: "updated" },
+  return el("div", { class: "updated", title: cli.outdated ? `Claude CLI 有新版 ${cli.latest}` : "Claude CLI 已是最新版" },
     "Claude CLI ", cli.installed || "not found",
     cli.outdated ? ` → ${cli.latest} available ` : " · up to date ",
     cli.outdated || cli.running ? cliUpdateButton(cli, loadRetro) : null,
@@ -1798,54 +1805,58 @@ function cliLine(cli) {
 
 function renderRetroToolbar(s) {
   const weeks = [...new Set([...retroData.weeks, retroData.current.week])].sort().reverse();
-  const [stageText, stageClass] = STAGE[s.stage] || [s.stage, ""];
+  const [stageText, stageClass, stageZh] = STAGE[s.stage] || [s.stage, "", ""];
   const facts = s.facts;
   return el("div", { class: "retro-toolbar" },
     el("select", { onchange: (e) => { retroWeek = e.target.value === retroData.current.week ? "" : e.target.value; loadRetro(); } },
       weeks.map((w) => { const o = el("option", { value: w }, w === retroData.current.week ? `${w} (current)` : w); if (w === s.week) o.selected = true; return o; })),
-    el("span", { class: `chip ${stageClass}` }, stageText),
-    facts ? el("span", { class: "updated" }, `${localTime(facts.start)} → ${localTime(facts.end)}`) : null,
+    el("span", { class: `chip ${stageClass}`, title: stageZh }, stageText),
+    facts ? el("span", { class: "updated", title: "這次回顧涵蓋的期間" }, `${localTime(facts.start)} → ${localTime(facts.end)}`) : null,
     el("span", { class: "head-gap" }),
     s.stage === "not_started" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", {}) .then((ok) => ok && toast("Collecting facts, then drafting (a few minutes)")) ,
-      title: "Collect this period's PRs, branches, sessions, and projects, then let Claude draft frictions and experiments" }, "Start retro") : null,
-    s.stage === "failed" ? el("button", { class: "primary", onclick: () => retroPost("/api/retro/start", { redraft: true }) }, "Retry") : null,
+      title: "開始回顧：收集這段期間的 PR、branch、session 和 project，再讓 Claude 寫 friction 和 experiment 草稿" }, "Start retro") : null,
+    s.stage === "failed" ? el("button", { class: "primary", title: "重新收集並重寫草稿", onclick: () => retroPost("/api/retro/start", { redraft: true }) }, "Retry") : null,
     ["needs_you", "applying"].includes(s.stage) ? [
       retroSessionButton("discuss", "Discuss", "Open discussion"),
-      el("button", { title: "Collect again and write a new draft; clears every choice except the note",
+      el("button", { title: "重寫草稿：重新收集資料並寫新草稿；除了 note 以外的選擇都會清掉",
         onclick: () => { if (confirm("Re-draft clears your choices on this draft (the note stays). Continue?")) retroPost("/api/retro/start", { redraft: true }); } }, "Re-draft"),
     ] : null,
-    s.retro_md ? el("button", { onclick: () => openDoc(s.retro_md) }, "Open retro.md") : null,
-    el("button", { onclick: loadRetro, title: "Reload" }, "↻"));
+    s.retro_md ? el("button", { title: "打開這週的 retro.md 紀錄", onclick: () => openDoc(s.retro_md) }, "Open retro.md") : null,
+    el("button", { onclick: loadRetro, title: "重新載入" }, "↻"));
 }
 
 function renderPrevious(s, closed) {
   const verdicts = s.decisions.previous || {};
   const list = s.draft.previous_experiments;
   return el("div", { class: "retro-step" },
-    el("h3", {}, "A. Last week's experiments", el("span", { class: "who" }, "— you: keep, adjust, or drop each")),
-    list.length ? list.map((e) => el("div", { class: "retro-card", title: refsTitle(e.refs) },
+    el("h3", { title: "A. 上週的實驗：你決定每個要保留、調整或撤掉" }, "A. Last week's experiments", el("span", { class: "who" }, "— you: keep, adjust, or drop each")),
+    list.length ? list.map((e) => el("div", { class: "retro-card",
+      title: draftTitle(e, [["change", ""], ["measure", "衡量："], ["evidence", "證據："], ["reason", ""]]) },
       el("div", { class: "title-row" }, el("b", {}, e.change), landingChip(e),
-        el("span", { class: `chip ${e.suggestion === "keep" ? "high" : e.suggestion === "drop" ? "warn" : "medium"}` }, `suggests ${e.suggestion}`)),
+        el("span", { class: `chip ${e.suggestion === "keep" ? "high" : e.suggestion === "drop" ? "warn" : "medium"}`,
+          title: `建議${{ keep: "保留", adjust: "調整", drop: "撤掉" }[e.suggestion] || e.suggestion}` }, `suggests ${e.suggestion}`)),
       el("div", { class: "detail" }, `Measure: ${e.measure}`),
       el("div", {}, `Evidence: ${e.evidence}`),
       e.reason ? el("div", { class: "detail" }, e.reason) : null,
-      choiceButtons([["keep", "Keep", "Keep the change and stop tracking it"], ["adjust", "Adjust", "Change it in the apply session and check it again next week"],
-        ["drop", "Drop", "Revert it in the apply session"]], verdicts[e.id], (v) => decideRetro("previous", e.id, v), closed)))
-      : el("div", { class: "empty-small" }, "No experiments to check from last week."));
+      choiceButtons([["keep", "Keep", "保留：留下這個改動，之後不再追蹤"], ["adjust", "Adjust", "調整：在 apply session 修改它，下週再檢查一次"],
+        ["drop", "Drop", "撤掉：在 apply session 把它改回去"]], verdicts[e.id], (v) => decideRetro("previous", e.id, v), closed)))
+      : el("div", { class: "empty-small", title: "上週沒有要檢查的實驗" }, "No experiments to check from last week."));
 }
 
 function renderFrictions(s, closed) {
   const marks = s.decisions.frictions || {};
-  const note = el("textarea", { placeholder: "What the data cannot see about your development or agent workflow this week (optional)", ...(closed ? { disabled: "" } : {}) });
+  const note = el("textarea", { placeholder: "What the data cannot see about your development or agent workflow this week (optional)",
+    title: "資料看不到的、這週開發或 agent 流程的狀況（選填）", ...(closed ? { disabled: "" } : {}) });
   note.value = s.decisions.note || "";
   note.addEventListener("change", () => decideRetro("note", "", note.value).then((ok) => ok && toast("Note saved")));
   return el("div", { class: "retro-step" },
-    el("h3", {}, "B. Frictions", el("span", { class: "who" }, "— you: confirm which are real")),
-    s.draft.frictions.map((f) => el("div", { class: `retro-card friction ${marks[f.id] || ""}`, title: refsTitle(f.refs) },
+    el("h3", { title: "B. 卡住的地方：你確認哪些是真的問題" }, "B. Frictions", el("span", { class: "who" }, "— you: confirm which are real")),
+    s.draft.frictions.map((f) => el("div", { class: `retro-card friction ${marks[f.id] || ""}`,
+      title: draftTitle(f, [["title", `${f.id}. `], ["evidence", ""], ["cost", "代價："]]) },
       el("div", { class: "title-row" }, el("b", {}, `${f.id}. ${f.title}`)),
       el("div", {}, f.evidence),
       f.cost ? el("div", {}, el("span", { class: "cost" }, "Cost: "), f.cost) : null,
-      choiceButtons([["problem", "Problem"], ["not", "Not a problem"], ["known", "Known, accepted"]], marks[f.id],
+      choiceButtons([["problem", "Problem", "是問題"], ["not", "Not a problem", "不是問題"], ["known", "Known, accepted", "已知、接受"]], marks[f.id],
         (v) => decideRetro("friction", f.id, v), closed))),
     note);
 }
@@ -1855,31 +1866,32 @@ function renderCandidates(s, closed) {
   const full = Object.keys(chosen).length >= 2;
   const rejected = new Set(s.decisions.rejected || []);
   return el("div", { class: "retro-step" },
-    el("h3", {}, "C. Experiments for next week", el("span", { class: "who" }, "— you: choose at most 2 and edit the wording if needed; turn down the rest")),
+    el("h3", { title: "C. 下週的實驗：最多選 2 個，需要時改寫文字；其他的拒絕" }, "C. Experiments for next week", el("span", { class: "who" }, "— you: choose at most 2 and edit the wording if needed; turn down the rest")),
     s.draft.candidates.map((c) => {
       const pick = chosen[c.id];
-      const field = (key, label) => {
+      const field = (key, label, zhLabel) => {
         const input = el("input", { value: pick[key], ...(closed ? { disabled: "" } : {}) });
         input.addEventListener("change", () => decideRetro("chosen", c.id, { change: key === "change" ? input.value : pick.change, measure: key === "measure" ? input.value : pick.measure }).then((ok) => ok && toast("Saved")));
-        return el("label", { class: "detail" }, label, input);
+        return el("label", { class: "detail", title: zhLabel }, label, input);
       };
       const no = rejected.has(c.id);
-      return el("div", { class: `retro-card experiment ${pick ? "chosen" : ""} ${no ? "rejected" : ""}`, title: refsTitle(c.refs) },
+      return el("div", { class: `retro-card experiment ${pick ? "chosen" : ""} ${no ? "rejected" : ""}`,
+        title: draftTitle(c, [["change", `${c.id}. `], ["measure", "衡量："]]) },
         el("div", { class: "title-row" }, el("b", {}, `${c.id}. ${c.change}`), landingChip(c),
-          (c.addresses || []).map((a) => el("span", { class: "chip" }, a)),
-          pick && (s.decisions.applied || {})[c.id] ? el("span", { class: "chip high" }, "✓ Applied") : null,
+          (c.addresses || []).map((a) => el("span", { class: "chip", title: `處理 friction ${a}` }, a)),
+          pick && (s.decisions.applied || {})[c.id] ? el("span", { class: "chip high", title: "已套用" }, "✓ Applied") : null,
           el("span", { class: "head-gap" }),
           el("button", {
             class: pick ? "primary" : "", ...((closed || (!pick && full)) ? { disabled: "" } : {}),
-            title: !pick && full ? "Two experiments are chosen; unchoose one first" : "",
+            title: closed ? (pick ? "已選" : "這週已結束") : pick ? "已選；再按一次取消" : full ? "已經選了兩個實驗；先取消一個" : "選這個實驗",
             onclick: () => decideRetro("chosen", c.id, pick ? null : {}),
           }, pick ? "Chosen" : "Choose"),
           el("button", {
             class: no ? "primary" : "", ...(closed ? { disabled: "" } : {}),
-            title: no ? "Undo: neither chosen nor turned down" : "Turn it down; retro.md records it and later drafts do not propose it again",
+            title: no ? "取消拒絕：回到沒選也沒拒絕" : "拒絕：retro.md 會記下來，之後的草稿不會再提",
             onclick: () => decideRetro("rejected", c.id, !no),
           }, no ? "Turned down" : "Not this")),
-        pick ? [field("change", "Change"), field("measure", "Measure")] : el("div", { class: "detail" }, `Measure: ${c.measure}`));
+        pick ? [field("change", "Change", "改動（draft 的原文翻譯在卡片的 hover 上）"), field("measure", "Measure", "衡量方式")] : el("div", { class: "detail" }, `Measure: ${c.measure}`));
     }),
     closed ? null : applySessionRow(s));
 }
@@ -1893,12 +1905,12 @@ function applySessionRow(s) {
     + Object.values(s.decisions.previous || {}).filter((v) => v === "adjust" || v === "drop").length;
   const p = s.pending;
   const decided = !p.previous.length && !p.frictions.length;
-  const waitTitle = "Decide every experiment in A and friction in B first";
+  const waitTitle = "先決定 A 的每個實驗和 B 的每個 friction";
   if (!work) {
     return el("div", { class: "retro-toolbar" },
       el("button", {
         class: "primary", ...(decided ? {} : { disabled: "" }),
-        title: decided ? "Write retro.md and close the week" : waitTitle,
+        title: decided ? "寫 retro.md 並結束這週" : waitTitle,
         onclick: () => retroPost("/api/retro/close", { none_chosen: !chosen.length }).then((ok) => ok && toast("Week closed")),
       }, chosen.length ? "Close week" : "Close week without experiments"));
   }
@@ -1915,14 +1927,16 @@ function applyStatus(s, work) {
   const markable = (s.decisions.chosen || []).filter((c) => c.landing !== "habit");
   const done = markable.filter((c) => (s.decisions.applied || {})[c.id]).length;
   const progress = markable.length ? `${done}/${markable.length} applied` : "";
-  if (!session) return el("span", { class: "detail" }, `${work} change(s): the session edits, reviews, and commits each one, then closes the week`);
-  const [cls, text] = {
-    running: ["medium", "Applying…"],
-    waiting: ["warn", "Waiting for you in the apply session"],
-    interrupted: ["warn", "The apply session stopped; open it to continue"],
-    closed: ["", "The apply session tab is closed"],
-  }[session.state] || ["", session.state];
-  return el("span", {}, el("span", { class: `chip ${cls}` }, text), progress ? el("span", { class: "detail" }, ` ${progress}`) : null);
+  if (!session) return el("span", { class: "detail", title: `${work} 個改動：session 會逐一修改、review、commit，最後結束這週` },
+    `${work} change(s): the session edits, reviews, and commits each one, then closes the week`);
+  const [cls, text, zh] = {
+    running: ["medium", "Applying…", "套用中…"],
+    waiting: ["warn", "Waiting for you in the apply session", "apply session 在等你"],
+    interrupted: ["warn", "The apply session stopped; open it to continue", "apply session 停了；打開它繼續"],
+    closed: ["", "The apply session tab is closed", "apply session 的分頁已關閉"],
+  }[session.state] || ["", session.state, ""];
+  return el("span", {}, el("span", { class: `chip ${cls}`, title: zh },  text),
+    progress ? el("span", { class: "detail", title: `已套用 ${done}/${markable.length}` }, ` ${progress}`) : null);
 }
 
 
@@ -1951,7 +1965,8 @@ function renderRetro() {
     ? el("div", { class: "retro-warn" }, s.draft_error || (s.job && s.job.message) || "The run stopped without a draft.") : null;
   root.append(...[renderRetroToolbar(s), cliLine(retroData.claude_cli), metricsTable(), missing, failure].filter(Boolean));
   if (s.stage === "not_started") {
-    root.append(el("div", { class: "empty-small" },
+    root.append(el("div", { class: "empty-small",
+      title: "Start 會收集上次回顧結束後的 PR、review、branch、Claude 與 Codex session、project 和 memory，然後由 Claude 寫 friction 和 experiment 候選。接著你在 A–C 做決定、套用，然後結束這週。" },
       "Start collects PRs, reviews, branches, Claude and Codex sessions, projects, and memory since the last closed retro, then Claude drafts frictions and experiment candidates. You then decide in A–C, apply, and close the week."));
     return;
   }
@@ -1961,7 +1976,8 @@ function renderRetro() {
   }
   if (!s.draft) return;
   root.append(...[
-    el("div", { class: "retro-summary", title: refsTitle(s.draft.summary_refs) },
+    el("div", { class: "retro-summary",
+      title: [...(Array.isArray(s.draft.summary_zh) ? s.draft.summary_zh.filter((line) => typeof line === "string" && line).map((line) => `• ${line}`) : []), refsTitle(s.draft.summary_refs)].filter(Boolean).join("\n") },
       Array.isArray(s.draft.summary) ? el("ul", {}, s.draft.summary.map((line) => el("li", {}, line))) : s.draft.summary),
     retroTime(s.draft.time || []),
     renderPrevious(s, closed), renderFrictions(s, closed), renderCandidates(s, closed)].filter(Boolean));
@@ -1969,16 +1985,27 @@ function renderRetro() {
 
 // One row per area: the area (its evidence on hover), a bar of its share, and the share in percent.
 // PR numbers, commits, and session ids behind a draft text; shown on hover only.
-const refsTitle = (refs) => (refs || []).length ? `Sources: ${refs.join(" ")}` : "";
+const refsTitle = (refs) => (refs || []).length ? `來源：${refs.join(" ")}` : "";
+
+// A draft entry's hover text: its Chinese text (draft.json `zh`), one field per line
+// in the order of fields ([key, prefix] pairs), then its sources. When `zh` gives no
+// line (older drafts have none, and a malformed value is skipped), the fallback
+// lines stand in for it.
+function draftTitle(x, fields, fallback = []) {
+  const zh = x.zh && typeof x.zh === "object" ? x.zh : {};
+  const lines = fields.filter(([key]) => typeof zh[key] === "string" && zh[key])
+    .map(([key, prefix]) => `${prefix}${zh[key]}`);
+  return [...(lines.length ? lines : fallback), refsTitle(x.refs)].filter(Boolean).join("\n");
+}
 
 function retroTime(rows) {
   if (!rows.length) return null;
   return el("div", { class: "retro-step" },
-    el("h3", {}, "Where the time went"),
+    el("h3", { title: "時間花在哪裡" }, "Where the time went"),
     el("div", { class: "retro-time" }, rows.map((t) => {
       const pct = Number((String(t.share).match(/[\d.]+/) || [0])[0]);
       return [
-        el("div", { class: "area", title: [t.evidence, refsTitle(t.refs)].filter(Boolean).join("\n") },
+        el("div", { class: "area", title: draftTitle(t, [["area", ""], ["detail", ""], ["evidence", ""]], [t.evidence]) },
           el("b", {}, t.area), t.detail ? el("span", { class: "detail" }, ` — ${t.detail}`) : null),
         el("div", { class: "bar" }, el("span", { style: `width:${Math.min(100, pct)}%` })),
         el("div", { class: "share" }, pct ? `${pct}%` : t.share)];

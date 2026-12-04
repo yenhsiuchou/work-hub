@@ -316,7 +316,7 @@ its files:
 | File | Written by | Holds |
 | ---- | ---------- | ----- |
 | `facts.json` | `retro.py collect`, no LLM | PRs, reviews given, branches, Claude and Codex sessions, project items, memory files; `metrics`, `signals`, sources that failed under `missing` |
-| `draft.json` | `claude -p` running the `weekly-retro` skill | summary, time split, last week's experiments with evidence, frictions, experiment candidates |
+| `draft.json` | `claude -p` running the `weekly-retro` skill | summary, time split, last week's experiments with evidence, frictions, experiment candidates; each with Chinese hover text (`zh`, `summary_zh`) |
 | `decisions.json` | the page only (`retro.decide`) | verdicts, the note, chosen experiments, applied marks, `closed_at` |
 | `retro.md` | **Close week** | the closed record |
 
