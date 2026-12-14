@@ -53,7 +53,7 @@ DRAFT_TIMEOUT_S = 1200
 WEEK_NAME = re.compile(r"\d{4}-W\d{2}")
 
 MAX_CHOSEN = 2
-LANDINGS = ("skill", "claude-md", "memory", "hook", "project", "habit")
+LANDINGS = ("skill", "claude-md", "memory", "hook", "project", "check", "habit")
 PREVIOUS_VERDICTS = ("keep", "adjust", "drop")
 FRICTION_VERDICTS = ("problem", "not", "known")
 
