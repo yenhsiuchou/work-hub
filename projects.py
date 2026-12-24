@@ -2050,6 +2050,10 @@ def tree_json(tree: Tree) -> dict:
             "parked": _parked_reason(tree, project),
             "done": sum(it.status == "done" for it in live),
             "total": len(live),
+            # Done by the rule derive_status uses for a sub-project item: every
+            # required (non-optional) counted item is done, and there is one.
+            "complete": any(not it.optional for it in live)
+                        and all(it.status == "done" for it in live if not it.optional),
             "items": items,
             "graph": graph_json(tree, project),
             "design": design_json(tree, project),

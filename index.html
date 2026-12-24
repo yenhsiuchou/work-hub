@@ -915,8 +915,9 @@ load().then(loadSessions);
 let projectData = null;
 let showProjectForm = false;
 let selectedProject = store("pr-triage-project");
-// The parked group starts collapsed on every page load.
+// The parked and done groups start collapsed on every page load.
 let showParkedProjects = false;
+let showDoneProjects = false;
 let currentTab = store("pr-triage-tab") || "projects";
 
 function showTab(tab) {
@@ -1816,22 +1817,27 @@ function renderProjectsContent(root) {
     return root.append(el("div", { class: "empty" }, `Could not load projects: ${projectData.error}${hint}`));
   }
   const { tree } = projectData;
-  const activeRoots = tree.roots.filter((r) => !tree.projects[r].parked);
+  // A parked root goes to Parked even when all its items are done.
   const parkedRoots = tree.roots.filter((r) => tree.projects[r].parked);
+  const doneRoots = tree.roots.filter((r) => !tree.projects[r].parked && tree.projects[r].complete);
+  const activeRoots = tree.roots.filter((r) => !parkedRoots.includes(r) && !doneRoots.includes(r));
   // Never chosen: open the first active project. "" means the user closed every project.
   if (selectedProject == null) selectedProject = activeRoots[0] || "";
   if (selectedProject && !tree.projects[selectedProject]) selectProject("");
   if (selectedProject && parkedRoots.includes(rootOf(selectedProject))) showParkedProjects = true;
-  const parkedGroup = parkedRoots.length ? [
+  if (selectedProject && doneRoots.includes(rootOf(selectedProject))) showDoneProjects = true;
+  // A collapsible sidebar group; collapsing it also closes the project selected in it.
+  const projectGroup = (label, roots, shown, setShown) => roots.length ? [
     el("div", { class: "proj-node proj-group", onclick: () => {
-      showParkedProjects = !showParkedProjects;
-      // A collapsed group hides its projects, so it also closes the one selected in it.
-      if (!showParkedProjects && parkedRoots.includes(rootOf(selectedProject))) selectProject("");
+      setShown(!shown);
+      if (shown && roots.includes(rootOf(selectedProject))) selectProject("");
       renderProjects();
     } },
-      el("span", {}, `${showParkedProjects ? "▾" : "▸"} Parked (${parkedRoots.length})`)),
-    showParkedProjects ? parkedRoots.flatMap((r) => projectTreeNodes(r, 1)) : null,
+      el("span", {}, `${shown ? "▾" : "▸"} ${label} (${roots.length})`)),
+    shown ? roots.flatMap((r) => projectTreeNodes(r, 1)) : null,
   ] : null;
+  const doneGroup = projectGroup("Done", doneRoots, showDoneProjects, (v) => { showDoneProjects = v; });
+  const parkedGroup = projectGroup("Parked", parkedRoots, showParkedProjects, (v) => { showParkedProjects = v; });
   root.append(el("div", {},
     el("div", { class: "proj-toolbar" },
       el("button", { onclick: () => { showProjectForm = !showProjectForm; renderProjects(); } }, showProjectForm ? "Close" : "+ New project"),
@@ -1839,7 +1845,7 @@ function renderProjectsContent(root) {
     showProjectForm ? projectForm(tree) : null,
     buildSlotsLine(),
     needsYou(),
-    tree.roots.length ? [activeRoots.flatMap((r) => projectTreeNodes(r, 0)), parkedGroup] : el("div", { class: "empty" }, "No projects yet.")));
+    tree.roots.length ? [activeRoots.flatMap((r) => projectTreeNodes(r, 0)), doneGroup, parkedGroup] : el("div", { class: "empty" }, "No projects yet.")));
 }
 
 function rootOf(id) {
