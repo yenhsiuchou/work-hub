@@ -38,7 +38,8 @@ import triage
 PROJECTS_ROOT = Path(os.environ.get("PROJECTS_ROOT", settings.NOTES_ROOT / "projects")).expanduser()
 WORKSPACE = settings.WORKSPACE
 PR_CACHE_PATH = triage.DATA_DIR / "project_prs.json"
-# Held across the read, the GitHub fetch, and the write of PR_CACHE_PATH.
+# Held across each read-merge-write of PR_CACHE_PATH, never across a GitHub
+# fetch: a page load reads the cache while a slow fetch runs.
 _PR_CACHE_LOCK = threading.Lock()
 PR_CACHE_TTL_S = 180
 PROJECT_SUFFIX = ".project.yaml"
@@ -625,14 +626,11 @@ def _parked_reason(tree: Tree, project: Project) -> str | None:
 
 
 def fetch_pr_states(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> dict[str, dict]:
-    with _PR_CACHE_LOCK:
-        return _fetch_pr_states(tree, max_age_s)
-
-
-def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
     """Return {"<repo>#<n>": {state, isDraft, approval, url, baseRefName, headRefName}} for every PR the projects name.
 
-    `approval` is `triage.approval_state`'s first value.
+    `approval` is `triage.approval_state`'s first value. When the cache is
+    older than `max_age_s`, every PR is fetched again; otherwise only the PRs
+    not cached yet are.
     """
     wanted: dict[str, set[int]] = {}
     for project in tree.projects.values():
@@ -643,26 +641,56 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
         if numbers:
             wanted.setdefault(repo, set()).update(numbers)
 
+    started = time.time()
+    with _PR_CACHE_LOCK:
+        cache_at, cached = _read_pr_cache()
+        fresh = started - cache_at < max_age_s
+        if not wanted and not fresh:
+            # No project names a PR: there is nothing to fetch, and nothing is out of date.
+            state_files.write_json(PR_CACHE_PATH, {"fetched_at": started, "prs": {}})
+            return {}
+    states = cached if fresh else {}
+    missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
+    if not any(missing.values()):
+        return states
+    fetched = _fetch_pr_states_from_github(missing, started)
+    with _PR_CACHE_LOCK:
+        cache_at, cached = _read_pr_cache()
+        if fresh and cached:
+            # Filling in a few missing entries leaves the others as old as before,
+            # and keeps an entry another fetch wrote meanwhile.
+            prs, fetched_at = {**fetched, **cached}, cache_at
+        elif cache_at > started:
+            # A full fetch that started later already wrote every PR it wanted.
+            prs, fetched_at = cached, cache_at
+        else:
+            # A full fetch, or a fill of an empty cache: every wanted PR was fetched
+            # now. It drops the PRs no project names, and keeps only the entries a
+            # fill that started later wrote meanwhile.
+            later = {k: v for k, v in cached.items() if v.get("fetched", 0) > started}
+            prs, fetched_at = {**fetched, **later}, started
+        state_files.write_json(PR_CACHE_PATH, {"fetched_at": fetched_at, "prs": prs})
+    return prs
+
+
+def _read_pr_cache() -> tuple[float, dict[str, dict]]:
+    """(fetched_at, states) of PR_CACHE_PATH; an entry without the branch or approval fields counts as missing."""
     cache = state_files.read_json(PR_CACHE_PATH, {})
     if not isinstance(cache, dict):
         cache = {}
-    fresh = time.time() - cache.get("fetched_at", 0) < max_age_s
-    states = cache.get("prs", {}) if fresh else {}
-    fetched_at = cache.get("fetched_at", 0) if fresh else time.time()
-    # An entry cached before the branch or approval fields were fetched counts as missing.
-    states = {k: v for k, v in states.items() if "baseRefName" in v and "approval" in v}
-    missing = {repo: sorted(n for n in nums if f"{repo}#{n}" not in states) for repo, nums in wanted.items()}
-    if not any(missing.values()):
-        if not wanted and not fresh:
-            # No project names a PR: there is nothing to fetch, and nothing is out of date.
-            state_files.write_json(PR_CACHE_PATH, {"fetched_at": time.time(), "prs": {}})
-        return states
-    if not states:
-        fetched_at = time.time()
-    if not fresh:
+    states = cache.get("prs", {})
+    if not isinstance(states, dict):
         states = {}
-        missing = {repo: sorted(nums) for repo, nums in wanted.items()}
-    for repo, numbers in missing.items():
+    return cache.get("fetched_at", 0), {k: v for k, v in states.items() if "baseRefName" in v and "approval" in v}
+
+
+def _fetch_pr_states_from_github(numbers_by_repo: dict[str, list[int]], started: float) -> dict[str, dict]:
+    """Fetch the given PRs, 50 to a GraphQL query; raises triage.TriageError when GitHub fails.
+
+    Each state records in `fetched` the time the fetch started.
+    """
+    states: dict[str, dict] = {}
+    for repo, numbers in numbers_by_repo.items():
         owner, name = repo.split("/", 1)
         for start in range(0, len(numbers), 50):
             chunk = numbers[start : start + 50]
@@ -678,9 +706,8 @@ def _fetch_pr_states(tree: Tree, max_age_s: float) -> dict[str, dict]:
                 if pr:
                     pr["approval"] = triage.approval_state(pr)[0]
                     del pr["reviewDecision"], pr["latestOpinionatedReviews"]
+                    pr["fetched"] = started
                     states[f"{repo}#{n}"] = pr
-    # Filling in a few missing entries leaves the others as old as before.
-    state_files.write_json(PR_CACHE_PATH, {"fetched_at": fetched_at, "prs": states})
     return states
 
 
@@ -824,7 +851,8 @@ def _derive_stack_bases(tree: Tree, pr_states: dict[str, dict]) -> None:
 
 
 BRANCH_PR_CACHE_PATH = triage.DATA_DIR / "branch_prs.json"
-# Held across the read, the GitHub lookups, and the write of BRANCH_PR_CACHE_PATH.
+# Held across each read-merge-write of BRANCH_PR_CACHE_PATH, never across a
+# GitHub lookup: a page load reads the cache while a slow lookup runs.
 _BRANCH_PR_CACHE_LOCK = threading.Lock()
 
 
@@ -836,8 +864,7 @@ def discover_prs(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> bool:
     "none yet", are cached for `max_age_s`. A failed lookup is skipped, so a
     GitHub outage never breaks the page.
     """
-    with _BRANCH_PR_CACHE_LOCK:
-        found = _find_branch_prs(tree, max_age_s)
+    found = _find_branch_prs(tree, max_age_s)
     for project_id, item_id, number in found:
         link_pr(project_id, item_id, number, root=tree.projects[project_id].path.parent)
     return bool(found)
@@ -845,13 +872,7 @@ def discover_prs(tree: Tree, *, max_age_s: float = PR_CACHE_TTL_S) -> bool:
 
 def _find_branch_prs(tree: Tree, max_age_s: float) -> list[tuple[str, str, int]]:
     """(project id, item id, PR number) for each branch item whose PR GitHub knows."""
-    cache = state_files.read_json(BRANCH_PR_CACHE_PATH, {})
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    query = ("query($owner: String!, $name: String!, $head: String!) { repository(owner: $owner, name: $name) {"
-             " pullRequests(headRefName: $head, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number } } } }")
-    found = []
+    branch_items = []  # (project id, item id, cache key, repo, branch)
     for project in tree.projects.values():
         repo = _repo_of(tree, project)
         if not repo:
@@ -861,21 +882,41 @@ def _find_branch_prs(tree: Tree, max_age_s: float) -> list[tuple[str, str, int]]
                 continue
             work = work_status(item) if not item.branch else None
             branch = item.branch or (work or {}).get("branch")
-            if not branch:
-                continue
-            key = f"{repo}:{branch}"
-            entry = cache.get(key)
-            if not entry or now - entry.get("checked", 0) >= max_age_s:
-                owner, name = repo.split("/", 1)
-                try:
-                    nodes = triage._graphql(query, owner=owner, name=name, head=branch)["repository"]["pullRequests"]["nodes"]
-                except triage.TriageError:
-                    continue
-                entry = cache[key] = {"number": nodes[0]["number"] if nodes else None, "checked": now}
-            if entry.get("number"):
-                found.append((project.id, item.id, entry["number"]))
-    state_files.write_json(BRANCH_PR_CACHE_PATH, cache)
+            if branch:
+                branch_items.append((project.id, item.id, f"{repo}:{branch}", repo, branch))
+
+    now = time.time()
+    with _BRANCH_PR_CACHE_LOCK:
+        cache = _read_branch_pr_cache()
+    stale = {key: (repo, branch) for _, _, key, repo, branch in branch_items
+             if key not in cache or now - cache[key].get("checked", 0) >= max_age_s}
+    query = ("query($owner: String!, $name: String!, $head: String!) { repository(owner: $owner, name: $name) {"
+             " pullRequests(headRefName: $head, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number } } } }")
+    checked = {}
+    for key, (repo, branch) in stale.items():
+        owner, name = repo.split("/", 1)
+        try:
+            nodes = triage._graphql(query, owner=owner, name=name, head=branch)["repository"]["pullRequests"]["nodes"]
+        except triage.TriageError:
+            continue  # a failed lookup stays uncached and is retried on the next call
+        checked[key] = {"number": nodes[0]["number"] if nodes else None, "checked": now}
+    if checked:
+        with _BRANCH_PR_CACHE_LOCK:
+            cache = _read_branch_pr_cache()
+            # A lookup another call finished later wins.
+            cache.update({k: v for k, v in checked.items() if (cache.get(k) or {}).get("checked", 0) <= v["checked"]})
+            state_files.write_json(BRANCH_PR_CACHE_PATH, cache)
+    found = []
+    for project_id, item_id, key, _, _ in branch_items:
+        number = (cache.get(key) or {}).get("number")
+        if number:
+            found.append((project_id, item_id, number))
     return found
+
+
+def _read_branch_pr_cache() -> dict[str, dict]:
+    cache = state_files.read_json(BRANCH_PR_CACHE_PATH, {})
+    return cache if isinstance(cache, dict) else {}
 
 
 def pr_states_fetched_at() -> float | None:
@@ -891,8 +932,7 @@ def refresh_pr_states() -> None:
     records it in the project file, as it did before this ran in the background.
     """
     tree = load_tree()
-    with _BRANCH_PR_CACHE_LOCK:
-        _find_branch_prs(tree, 0)
+    _find_branch_prs(tree, 0)
     fetch_pr_states(tree, max_age_s=0)
 
 
