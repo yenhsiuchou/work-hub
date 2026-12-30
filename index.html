@@ -1739,8 +1739,8 @@ function needsYou() {
       if (msg) rows.push([needLine(`Retro ${r.week}`, `${msg}`), openRetro]);
     }
     if (r.stage === "failed") rows.push([needLine(`Retro ${r.week}`, `the draft failed`), openRetro]);
-    const cli = r.claude_cli;
-    if (cli && cli.outdated) rows.push([needLine("Claude CLI", `${cli.installed} is behind ${cli.latest}; Work Hub runs it in the background`), cliUpdateButton(cli, loadProjects)]);
+    const behind = (r.agent_clis || []).filter((c) => c.outdated);
+    if (behind.length) rows.push([needLine("Agent CLIs", behind.map((c) => `${c.name} ${c.installed} → ${c.latest}`).join(" · ")), cliUpdateButton(r.agent_clis, loadProjects)]);
   }
   return el("div", { class: rows.length ? "needs-you pending" : "needs-you" },
     el("h4", {}, rows.length ? `Needs you (${rows.length})` : "Needs you"),
@@ -1964,36 +1964,41 @@ function metricsTable() {
       el("div", { class: "detail", title: moreZh.join("\n") }, more.join(" · "))) : null);
 }
 
-// Updates the `claude` CLI that Work Hub runs; disabled, with the reason, whenever an update cannot run.
-function cliUpdateButton(cli, reload) {
-  if (cli.running) return el("button", { disabled: "" }, "Updating…");
-  const attrs = cli.can_update
-    ? { class: "primary", title: `Run ${cli.path} update`, onclick: async () => {
-        const res = await post("/api/claude-cli/update", {});
-        toast(res.ok ? "Updating the Claude CLI…" : res.data.error || "Update failed to start");
-        reload();
-        const poll = setInterval(async () => {
-          const st = await (await fetch("/api/retro", { cache: "no-store" })).json().catch(() => ({}));
-          const c = st.claude_cli;
-          if (!c || c.running) return;
-          clearInterval(poll);
-          toast(c.last && c.last.ok ? `Claude CLI is now ${c.installed}` : "Claude CLI update failed; see the Retro tab");
-          reload();
-        }, 3000);
-      } }
-    : { disabled: "", title: `Cannot update: ${cli.blockers.join("; ")}` };
-  return el("button", attrs, "Update CLI");
+// Updates every outdated agent CLI that nothing blocks; disabled, with the reasons, when none can update.
+function cliUpdateButton(clis, reload) {
+  if (clis.some((c) => c.running)) return el("button", { disabled: "" }, "Updating…");
+  const ready = clis.filter((c) => c.can_update);
+  const waits = clis.filter((c) => c.outdated && !c.can_update).map((c) => `${c.name} 要等：${c.blockers.join("; ")}`);
+  if (!ready.length) return el("button", { disabled: "", title: `現在不能更新\n${waits.join("\n")}` }, "Update CLIs");
+  return el("button", { class: "primary", title: ["會執行：", ...ready.map((c) => c.command), ...waits].join("\n"), onclick: async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const res = await post("/api/agent-clis/update", {}).catch((err) => ({ ok: false, data: { error: String(err) } }));
+    if (!res.ok) button.disabled = false;
+    toast(res.ok ? `Updating ${res.data.started.join(" and ")}…` : res.data.error || "Update failed to start");
+    reload();
+    if (!res.ok) return;
+    const poll = setInterval(async () => {
+      const state = await fetch("/api/retro", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}));
+      const mine = (state.agent_clis || []).filter((c) => res.data.started.includes(c.name));
+      if (!mine.length || mine.some((c) => c.running)) return;
+      clearInterval(poll);
+      toast(mine.map((c) => c.last && c.last.ok ? `${c.name} CLI is now ${c.installed}` : `${c.name} CLI update failed; see the Retro tab`).join(" · "));
+      reload();
+    }, 3000);
+  } }, "Update CLIs");
 }
 
-function cliLine(cli) {
-  if (!cli) return null;
-  const failed = cli.last && !cli.last.ok;
-  return el("div", { class: "updated", title: cli.outdated ? `Claude CLI 有新版 ${cli.latest}` : "Claude CLI 已是最新版" },
-    "Claude CLI ", cli.installed || "not found",
-    cli.outdated ? ` → ${cli.latest} available ` : " · up to date ",
-    cli.outdated || cli.running ? cliUpdateButton(cli, loadRetro) : null,
-    !cli.can_update && cli.outdated && !cli.running ? el("span", {}, ` (waits for: ${cli.blockers.join("; ")})`) : null,
-    failed ? el("div", { class: "retro-warn", title: cli.last.output }, `Last update failed: ${cli.last.output.slice(-200)}`) : null);
+function cliLine(clis) {
+  if (!clis) return null;
+  const state = (c) => !c.checked ? "checking…" : !c.installed ? "not found" : c.outdated ? `${c.installed} → ${c.latest} available`
+    : c.latest ? `${c.installed} · up to date` : `${c.installed} · latest version unknown`;
+  return el("div", { class: "updated", title: "Work Hub 和 review skill 使用的 CLI；Claude 對照 VS Code extension 的版本，Codex 對照 Homebrew 的版本" },
+    clis.map((c) => `${c.name} CLI ${state(c)}`).join(" | "), " ",
+    clis.some((c) => c.outdated || c.running) ? cliUpdateButton(clis, loadRetro) : null,
+    clis.filter((c) => c.outdated && !c.can_update && !c.running).map((c) => el("span", {}, ` (${c.name} waits for: ${c.blockers.join("; ")})`)),
+    clis.filter((c) => c.last && !c.last.ok).map((c) =>
+      el("div", { class: "retro-warn", title: c.last.output }, `Last ${c.name} update failed: ${c.last.output.slice(-200)}`)));
 }
 
 function renderRetroToolbar(s) {
@@ -2150,13 +2155,13 @@ function renderRetro() {
   const s = retroData.shown;
   const closed = s.stage === "closed";
   const applying = (((retroData.sessions || {})[s.week] || {}).apply || {}).state === "running";
-  if (s.stage === "running" || (retroData.claude_cli || {}).running) retroTimer = setTimeout(loadRetro, 3000);
+  if (s.stage === "running" || (retroData.agent_clis || []).some((c) => c.running || !c.checked)) retroTimer = setTimeout(loadRetro, 3000);
   else if (applying && !closed) retroTimer = setTimeout(loadRetro, 10000);
   const missing = s.facts && Object.keys(s.facts.missing || {}).length
     ? el("div", { class: "retro-warn" }, `Missing sources: ${Object.entries(s.facts.missing).map(([k, v]) => `${k} (${v})`).join("; ")}`) : null;
   const failure = s.stage === "failed"
     ? el("div", { class: "retro-warn" }, s.draft_error || (s.job && s.job.message) || "The run stopped without a draft.") : null;
-  root.append(...[renderRetroToolbar(s), cliLine(retroData.claude_cli), metricsTable(), missing, failure].filter(Boolean));
+  root.append(...[renderRetroToolbar(s), cliLine(retroData.agent_clis), metricsTable(), missing, failure].filter(Boolean));
   if (s.stage === "not_started") {
     root.append(el("div", { class: "empty-small",
       title: "Start 會收集上次回顧結束後的 PR、review、branch、Claude 與 Codex session、project 和 memory，然後由 Claude 寫 friction 和 experiment 候選。接著你在 A–C 做決定、套用，然後結束這週。" },

@@ -20,9 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import agent_clis
 import auto_merge
 import build_slot
-import claude_cli
 import issues
 import memory_review
 import projects
@@ -476,8 +476,7 @@ class PrStatePoller:
             self.checked_at = datetime.now(timezone.utc).isoformat()
             self.errors = {k: v for k, v in {**self.errors, "projects": projects_error}.items() if v}
         # A poll does not start `claude -p` while the CLI is being replaced.
-        with CLI.lock:
-            updating = CLI.running
+        updating = AGENT_CLIS.claude_updating()
         if updating:
             return
         ISSUE_JOB.start(reclassify=False, retry_failed=False)
@@ -524,7 +523,7 @@ def busy_cli_jobs() -> list[str]:
     return busy
 
 
-CLI = claude_cli.Updater(busy_cli_jobs)
+AGENT_CLIS = agent_clis.AgentClis(busy_cli_jobs)
 WATCHER = auto_merge.Watcher(log=lambda line: print(line, file=sys.stderr, flush=True))
 
 
@@ -604,7 +603,7 @@ def retro_payload(week: str = "") -> dict:
         data["shown"] = data["current"]
     data["weeks"] = retro.weeks()
     data["sessions"] = review_sessions.find_retro_sessions()
-    data["claude_cli"] = CLI.status()
+    data["agent_clis"] = AGENT_CLIS.status()
     return data
 
 
@@ -657,7 +656,7 @@ def retro_reminder() -> dict:
     apply_session = (review_sessions.find_retro_sessions().get(current["week"]) or {}).get("apply")
     return {"week": current["week"], "stage": current["stage"], "remind": data["remind"],
             "pending": current["pending"], "to_apply": current["to_apply"],
-            "apply_state": apply_session.get("state") if apply_session else None, "claude_cli": CLI.status()}
+            "apply_state": apply_session.get("state") if apply_session else None, "agent_clis": AGENT_CLIS.status()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -876,11 +875,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return self._json(HTTPStatus.ACCEPTED, job)
 
-        if self.path == "/api/claude-cli/update":
+        if self.path == "/api/agent-clis/update":
             try:
-                return self._json(HTTPStatus.ACCEPTED, {"claude_cli": CLI.start()})
+                return self._json(HTTPStatus.ACCEPTED, {"started": AGENT_CLIS.start()})
             except RuntimeError as exc:
-                return self._json(HTTPStatus.CONFLICT, {"error": str(exc), "claude_cli": CLI.status()})
+                return self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
 
         if self.path in ("/api/retro/start", "/api/retro/decide", "/api/retro/close"):
             week = str(body.get("week", ""))

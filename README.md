@@ -123,7 +123,7 @@ Then:
 | `issues.py` | issue fetch and area classification |
 | `toolkit.py`, `rule_review.py`, `memory_review.py` | the Toolkit tab |
 | `state_files.py` | atomic reads and writes of the state files |
-| `claude_cli.py` | the `claude` CLI version check and update |
+| `agent_clis.py` | the `claude` and `codex` CLI version checks and their one-button update |
 | `data/` | cached results and state |
 
 For behavior details, read the module's docstring and code.
