@@ -30,8 +30,8 @@ Environment variables override these defaults:
 
 | Variable | Default |
 | -------- | ------- |
-| `PR_TRIAGE_MODEL` | `claude-sonnet-5-5`, the PR summary model |
-| `RETRO_DRAFT_MODEL` | `claude-opus-5-5`, the retro draft model |
+| `PR_TRIAGE_MODEL` | `sonnet` (alias for the latest Sonnet), the PR summary model |
+| `RETRO_DRAFT_MODEL` | `opus` (alias for the latest Opus), the retro draft model |
 | `PROJECTS_ROOT` | `<notes_root>/projects` |
 | `RETROS_ROOT` | `<notes_root>/retros` |
 | `BUILD_SLOTS` | `2`, builds that may run at once |

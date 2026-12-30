@@ -593,7 +593,7 @@ PRs:
 
 
 # Annotation reads short PR descriptions, so it runs on a fast model.
-ANNOTATION_MODEL = "claude-sonnet-5-5"
+ANNOTATION_MODEL = "sonnet"
 
 
 def annotate_with_claude(prs: list[dict], profile: str) -> dict[int, dict]:

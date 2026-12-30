@@ -48,7 +48,7 @@ CODEX_SESSIONS = Path("~/.codex/sessions").expanduser()
 TOOL = Path(__file__).resolve()
 
 DEFAULT_PERIOD = timedelta(days=7)
-DRAFT_MODEL = os.environ.get("RETRO_DRAFT_MODEL", "claude-opus-5-5")
+DRAFT_MODEL = os.environ.get("RETRO_DRAFT_MODEL", "opus")
 DRAFT_TIMEOUT_S = 1200
 WEEK_NAME = re.compile(r"\d{4}-W\d{2}")
 

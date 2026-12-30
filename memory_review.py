@@ -72,7 +72,7 @@ import toolkit
 REVIEW_DIR = Path(__file__).resolve().parent / "data" / "memory_review"
 ARCHIVE_ROOT = Path(os.environ.get("MEMORY_ARCHIVE_ROOT", settings.NOTES_ROOT / "memory-archive")).expanduser()
 TOOL = Path(__file__).resolve()
-MODEL = os.environ.get("MEMORY_REVIEW_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("MEMORY_REVIEW_MODEL", "opus")
 TIMEOUT_S = 1200
 REASONS = ("done", "course", "duplicate", "stale")
 TARGETS = ("hook", "rule", "skill")
@@ -551,7 +551,7 @@ def _promote_one(entry: dict, root: Path, result_path: Path) -> dict:
                 else f"Kept: the change broke the frontmatter of {bad_skill}." if bad_skill
                 else f"Kept: the run reported a change but left no changed file or no commit subject. {report['note']}"))
             return row
-        message = f"{report['subject']}\n\nPromoted from the memory {file} by Work Hub.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+        message = f"{report['subject']}\n\nPromoted from the memory {file} by Work Hub.\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
         for args in (("add", "--", *paths), ("commit", "-q", "-m", message)):
             done = _git(worktree, *args)
             if done.returncode != 0:

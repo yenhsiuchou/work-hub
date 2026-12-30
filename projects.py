@@ -1240,7 +1240,7 @@ def write_pages(tree: Tree) -> list[Path]:
 
 PREPARE_TIMEOUT_S = 1200
 # Writing a brief is reading and summarizing, so it runs on a fast model.
-PREPARE_MODEL = os.environ.get("PROJECT_PREPARE_MODEL", "claude-sonnet-5-5")
+PREPARE_MODEL = os.environ.get("PROJECT_PREPARE_MODEL", "sonnet")
 WORKTREES_DIR = Path(os.environ.get("PROJECT_WORKTREES_DIR", settings.WORKTREES_DIR)).expanduser()
 
 

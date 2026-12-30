@@ -47,7 +47,7 @@ import triage
 ISSUES_PATH = triage.DATA_DIR / "issues.json"
 AREAS_PATH = triage.DATA_DIR / "issue_areas.json"
 LOCK_PATH = triage.DATA_DIR / "issues.json"
-MODEL = os.environ.get("ISSUES_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("ISSUES_MODEL", "opus")
 CLASSIFY_TIMEOUT_S = 600
 BODY_LIMIT = 1500
 SUMMARY_MAX_CHARS = 80

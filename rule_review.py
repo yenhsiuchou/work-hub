@@ -59,7 +59,7 @@ REVIEW_DIR = Path(__file__).resolve().parent / "data" / "rule_review"
 ARCHIVE_ROOT = Path(os.environ.get("RULE_ARCHIVE_ROOT", settings.NOTES_ROOT / "rule-archive")).expanduser()
 LOCK_FILE = REVIEW_DIR / "rules.lock"
 TOOL = Path(__file__).resolve()
-MODEL = os.environ.get("RULE_REVIEW_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("RULE_REVIEW_MODEL", "opus")
 TIMEOUT_S = 1200
 PROTECTION = timedelta(weeks=2)
 MAX_PROPOSALS = 3
